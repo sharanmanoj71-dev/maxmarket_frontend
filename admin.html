@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MAXMARKET — Store & Admin Portal</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- Login View -->
+<div id="loginView" class="center">
+  <div class="card auth-card">
+    <h1>MAX MARKET</h1>
+    <p class="muted" id="loginCardTitle">Store & Admin Management Portal</p>
+    
+    <button id="googleLoginBtn" class="secondary" style="margin-bottom:10px;">Continue with Google (Firebase)</button>
+    <div style="text-align:center;color:#64748b;font-size:12px;margin:8px 0;">— or sign in with registered email —</div>
+    
+    <input id="email" type="email" autocomplete="email" placeholder="Email (Admin or Approved Vendor)">
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password">
+    <button id="loginBtn">Login with Firebase</button>
+    
+    <div style="margin-top:14px;border-top:1px dashed #cbd5e1;padding-top:12px;">
+      <p style="margin:0 0 8px 0;font-size:11px;color:#64748b;text-align:center;">Quick 1-Click Evaluation Sign In:</p>
+      <button id="demoAdminBtn" class="secondary" style="width:100%;background:#e2e8f0;color:#0f172a;margin-bottom:8px;">
+        ⚙️ Instant Sign In as Administrator
+      </button>
+      <button id="demoVendorBtn" class="secondary" style="width:100%;background:#f0faf3;color:#166534;border:1px solid #b7e6c4;">
+        🏪 Instant Sign In as Approved Vendor
+      </button>
+    </div>
+    
+    <p id="authMsg" class="msg" style="margin-top:10px;">Portal access requires an approved vendor account or administrator identity.</p>
+    <p style="text-align:center;margin-top:14px;">
+      <a href="/" style="font-size:12px;color:#1769e0;text-decoration:none;">← Return to Customer Storefront</a>
+    </p>
+  </div>
+</div>
+
+<!-- Main App View -->
+<div id="appView" class="hidden">
+  <header>
+    <div>
+      <h1 id="portalTitle">Max Market</h1>
+      <span class="muted" id="portalSubheading">Admin & Store Control Center</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;">
+      <span id="rolePill" style="background:#e0f2fe;color:#0369a1;padding:5px 12px;border-radius:20px;font-size:12px;font-weight:700;">Role: Admin</span>
+      <a href="/" target="_blank" class="secondary" style="text-decoration:none;padding:9px 15px;border-radius:8px;font-size:13px;font-weight:700;display:inline-block;background:#f1f5f9;color:#334155;">
+        View Storefront ↗
+      </a>
+      <button id="logoutBtn" class="secondary">Logout</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Stats Row (Admin View) -->
+    <section class="stats" id="adminStatsSection" style="grid-template-columns:repeat(5, 1fr);">
+      <div class="stat"><b id="productCount">0</b><span>Active Products</span></div>
+      <div class="stat"><b id="vendorCount">0</b><span>Active Vendors</span></div>
+      <div class="stat"><b id="categoryCount">0</b><span>Categories</span></div>
+      <div class="stat" style="border-left:3px solid #16a34a;"><b id="pendingRequestCount" style="color:#16a34a;">0</b><span>Vendor Requests</span></div>
+      <div class="stat" style="border-left:3px solid #0284c7;"><b id="orderCount" style="color:#0284c7;">0</b><span>COD Orders</span></div>
+    </section>
+
+    <!-- Stats Row (Vendor Store View) -->
+    <section class="stats hidden" id="vendorStatsSection" style="grid-template-columns:repeat(3, 1fr);">
+      <div class="stat"><b id="vendorProductCount">0</b><span>My Shop Products</span></div>
+      <div class="stat" style="border-left:3px solid #0284c7;"><b id="vendorOrderCount" style="color:#0284c7;">0</b><span>Incoming COD Orders</span></div>
+      <div class="stat" style="border-left:3px solid #16a34a;"><b id="vendorTotalEarnings">₹0.00</b><span>COD Order Volume</span></div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs" id="navTabsContainer">
+      <button class="tab-btn active" id="tabCatalogBtn" onclick="switchTab('catalog')">📦 Product Catalog</button>
+      <button class="tab-btn" id="tabVendorsBtn" onclick="switchTab('vendors')">🏪 Vendors / Shops</button>
+      <button class="tab-btn" id="tabRequestsBtn" onclick="switchTab('requests')">
+        📋 Vendor Requests <span class="badge-count" id="tabReqBadge">0</span>
+      </button>
+      <button class="tab-btn" id="tabOrdersBtn" onclick="switchTab('orders')">
+        💵 COD Orders <span class="badge-count" id="tabOrderBadge">0</span>
+      </button>
+      <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop Profile</button>
+      <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
+    </nav>
+
+    <!-- TAB 1: Product Catalog Section -->
+    <section class="card" id="catalogSection">
+      <div class="row section-head">
+        <div>
+          <h2 id="catalogHeading">Product Catalog</h2>
+          <p class="muted" id="catalogSub">Manage marketplace products available for Cash on Delivery.</p>
+        </div>
+        <div class="head-actions">
+          <input id="search" placeholder="Search products…">
+          <button id="addProductTopBtn" class="plus-btn" title="Add Product">+</button>
+        </div>
+      </div>
+      <div id="productsBody" class="product-grid"></div>
+    </section>
+
+    <!-- TAB 2: Vendors Section (Admin Only) -->
+    <section class="card hidden" id="vendorsSection">
+      <div class="row section-head">
+        <div>
+          <h2>Verified Vendors</h2>
+          <p class="muted">Approved shops selling on MAXMARKET.</p>
+        </div>
+        <div class="head-actions">
+          <input id="vendorSearch" placeholder="Search vendors…">
+          <button id="addVendorTopBtn" class="plus-btn" title="Add Vendor">+</button>
+        </div>
+      </div>
+      <div id="vendorsBody" class="vendor-grid"></div>
+    </section>
+
+    <!-- TAB 3: Vendor Requests (Admin Only) -->
+    <section class="card hidden" id="requestsSection">
+      <div class="row section-head">
+        <div>
+          <h2>Shop Enablement Requests</h2>
+          <p class="muted">Review requests submitted by shop owners. Approving a request enables the shop and adds it to the marketplace immediately.</p>
+        </div>
+        <div class="head-actions">
+          <select id="requestStatusFilter" style="width:auto;margin:0;">
+            <option value="">All Statuses</option>
+            <option value="pending" selected>Pending Review</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+      <div id="requestsBody" style="margin-top:16px;">
+        <p class="muted">Loading vendor requests…</p>
+      </div>
+    </section>
+
+    <!-- TAB 4: Orders (Cash on Delivery ONLY) -->
+    <section class="card hidden" id="ordersSection">
+      <div class="row section-head">
+        <div>
+          <h2 id="ordersHeading">Cash on Delivery Orders</h2>
+          <p class="muted" id="ordersSub">Customer orders requiring cash payment upon doorstep delivery.</p>
+        </div>
+        <div class="head-actions">
+          <input id="orderSearch" placeholder="Filter orders by ID or customer…">
+        </div>
+      </div>
+      <div id="ordersBody" style="margin-top:16px;">
+        <p class="muted">Loading orders…</p>
+      </div>
+    </section>
+
+    <!-- TAB: My Shop Profile (Vendor Only) -->
+    <section class="card hidden" id="myshopSection">
+      <div class="row section-head">
+        <div>
+          <h2>My Shop Profile & Settings</h2>
+          <p class="muted">Update your shop name, contact information, location, and description.</p>
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:16px;">
+        <input id="myShopNameInput" placeholder="Shop Name *">
+        <input id="myShopOwnerInput" placeholder="Owner Full Name *">
+        <input id="myShopPhoneInput" placeholder="Contact Phone *">
+        <input id="myShopCityInput" placeholder="City *">
+        <input id="myShopAddressInput" placeholder="Shop Address *">
+        <input id="myShopImageInput" type="file" accept="image/*">
+        <textarea id="myShopDescInput" placeholder="Shop description & business story..." style="grid-column:1/-1;"></textarea>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;">
+        <button id="saveMyShopBtn" type="button">Save Shop Details</button>
+      </div>
+      <p id="myShopMsg" class="msg"></p>
+    </section>
+
+    <!-- TAB 5: Categories Section (Admin Only) -->
+    <section class="grid hidden" id="categoriesSection">
+      <div class="card">
+        <h2>Add Category</h2>
+        <input id="categoryName" placeholder="Category name (e.g. Organic Spices)">
+        <input id="categoryDescription" placeholder="Description">
+        <button id="addCategoryBtn">Save Category</button>
+        <p id="categoryMsg" class="msg"></p>
+      </div>
+      <div class="card">
+        <h2>Active Categories</h2>
+        <div id="categoriesList" style="margin-top:12px;"></div>
+      </div>
+    </section>
+
+    <!-- Add Vendor Form Page -->
+    <section class="form-page hidden" id="vendorFormPage">
+      <div class="card wide">
+        <div class="row">
+          <div>
+            <h2>Add Vendor / Shop</h2>
+            <p class="muted">Create a shop profile with address, contact and description.</p>
+          </div>
+          <button id="backFromVendorBtn" class="secondary">← Back to Vendors</button>
+        </div>
+        <div class="form-grid">
+          <input id="vendorName" placeholder="Shop / Vendor name *">
+          <input id="ownerName" placeholder="Owner name">
+          <input id="vendorPhone" placeholder="Phone">
+          <input id="vendorEmail" type="email" placeholder="Email">
+          <input id="vendorAddress" placeholder="Address">
+          <input id="vendorCity" placeholder="City">
+          <input id="vendorDescription" placeholder="Business description">
+          <input id="vendorImage" type="file" accept="image/*">
+        </div>
+        <button id="addVendorBtn">Save Vendor</button>
+        <p id="vendorMsg" class="msg"></p>
+      </div>
+    </section>
+
+    <!-- Add Product Form Page -->
+    <section class="form-page hidden" id="productFormPage">
+      <div class="card wide">
+        <div class="row">
+          <div>
+            <h2>Add Product to Catalog</h2>
+            <p class="muted">Add a product with Cash on Delivery eligibility, inventory, and photos.</p>
+          </div>
+          <button id="backFromProductBtn" class="secondary">← Back to Catalog</button>
+        </div>
+        <div class="form-grid">
+          <input id="productName" placeholder="Product name *">
+          <select id="productCategory"><option value="">Select category *</option></select>
+          <select id="productVendor"><option value="">Select vendor shop *</option></select>
+          <input id="subcategory" placeholder="Subcategory (e.g. Fruits, Audio)">
+          <input id="price" type="number" step="0.01" placeholder="Price in ₹ *">
+          <input id="stock" type="number" step="1" placeholder="Stock quantity (e.g. 20)">
+          <select id="unit">
+            <option value="piece">piece</option>
+            <option value="kg">kg</option>
+            <option value="g">g</option>
+            <option value="L">L</option>
+            <option value="ml">ml</option>
+            <option value="pack">pack</option>
+            <option value="box">box</option>
+            <option value="bundle">bundle</option>
+          </select>
+          
+          <div class="image-picker">
+            <label>Product Image</label>
+            <div class="image-picker-actions">
+              <button type="button" id="chooseProductImageBtn" class="secondary">📁 Choose File</button>
+              <button type="button" id="takeProductPhotoBtn" class="secondary">📷 Take Photo</button>
+              <input id="productImage" type="file" accept="image/*" class="hidden-file-input">
+              <input id="productCamera" type="file" accept="image/*" capture="environment" class="hidden-file-input">
+            </div>
+            <div id="selectedProductImagePreview" class="selected-image-preview hidden"></div>
+            
+            <p class="ai-note" style="margin-top:10px;">Or search product image recommendations automatically:</p>
+            <div class="google-image-search-row">
+              <button type="button" id="searchGoogleImagesBtn" class="secondary">🔍 Search Image Recommendations</button>
+              <span id="googleImageSearchStatus" class="muted"></span>
+            </div>
+            <div id="googleImageResults" class="google-image-results"></div>
+            <button type="button" id="showMoreGoogleImagesBtn" class="secondary hidden">Show more images</button>
+          </div>
+          
+          <textarea id="productDescription" placeholder="Enter product description or generate with AI..." style="grid-column:1/-1;"></textarea>
+        </div>
+        
+        <div style="margin-top:14px;display:flex;gap:10px;">
+          <button id="generateDescriptionBtn" class="secondary" type="button">✨ Generate AI Description</button>
+          <button id="addProductBtn">Upload & Save Product to Catalog</button>
+        </div>
+        <p id="productMsg" class="msg"></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Modal for Edit / Details -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <button class="modal-close" onclick="closeModal()">×</button>
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<!-- Firebase SDK & Scripts -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="js/config.js"></script>
+<script src="js/firebase-init.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

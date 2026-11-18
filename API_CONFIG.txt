@@ -1,0 +1,18 @@
+MAXMARKET GOOGLE IMAGE SEARCH API CONFIGURATION
+
+The frontend calls a separate independent backend. Do not put a Google private API key in frontend code.
+
+1. Deploy backend/google-image-search/ as a Node.js 18+ service on any backend host, separate from EdgeOne.
+2. Set GOOGLE_API_KEY and GOOGLE_CX as secret environment variables on that backend. Set ALLOWED_ORIGINS to your website origin(s).
+3. Set window.MAXMARKET_IMAGE_SEARCH_ENDPOINT in js/config.js to the full HTTPS URL, for example:
+   https://YOUR-BACKEND-HOST/search-google-images
+4. Test the backend /health endpoint, then test /search-google-images?q=coffee&start=0&count=5.
+
+Response format:
+{"images":[{"url":"...","thumbnail":"...","title":"...","source":"..."}]}
+
+IMPORTANT: A proxy does not bypass Google Custom Search JSON API access restrictions. If your Google Cloud project is not eligible, choose an eligible provider or a different image-search service.
+
+
+GOOGLE CSE EMBED ADDED
+The Add Product page embeds https://cse.google.com/cse.js?cx=405109245379e4957 and a .gcse-search element. This embed uses the CX ID; it does not require the API key in the frontend.

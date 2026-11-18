@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b3d91"><meta name="description" content="Shop local, support local, grow together with MAXMARKET.">
+<title>MAXMARKET — Discover local shops</title><link rel="stylesheet" href="css/home.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#home" aria-label="MAXMARKET home">
+    <img class="brand-logo" src="assets/maxmarket-logo.jpeg" alt="MaxMarket — Shop Local • Support Local • Grow Together">
+  </a>
+  <div class="pickup">
+    <span class="pin">⌖</span>
+    <label>Delivering around<br><b id="pickupText">Your neighbourhood</b></label>
+    <button id="changeArea" class="text-btn">Change</button>
+  </div>
+  <div class="search">
+    <span>⌕</span>
+    <input id="searchInput" placeholder="Search products, shops and more…">
+    <button id="searchBtn">Search</button>
+  </div>
+  <nav class="top-actions">
+    <button class="icon-btn hidden" id="myStoreNav" title="Open Your Store Dashboard" style="color:#166534;font-weight:700;">🏪 <span>My Store</span></button>
+    <button class="icon-btn" id="cartNav" title="Shopping Cart (Cash on Delivery)">🛒 <span>Cart (<b id="cartBadge">0</b>)</span></button>
+    <button class="icon-btn" id="myOrdersNav" title="My Orders">📦 <span>Orders</span></button>
+    <button class="icon-btn" id="likeNav" title="Liked items">♡ <span>Likes</span></button>
+    <button class="profile-btn" id="profileBtn">
+      <span class="avatar">👤</span>
+      <span>Profile<small id="roleLabel">Sign in</small></span>
+      <span>⌄</span>
+    </button>
+  </nav>
+</header>
+
+<main id="home">
+<section class="hero" id="hero">
+  <video class="hero-video" id="heroVideo" autoplay muted loop playsinline poster="assets/hero-poster.svg">
+    <source src="assets/hero.mp4" type="video/mp4">
+  </video>
+  <div class="hero-shade"></div>
+  <div class="hero-copy">
+    <span class="eyebrow"><i></i> GOOD THINGS, CLOSER TO HOME</span>
+    <h1>Love what you see.<br><em>Buy it nearby.</em></h1>
+    <p>Discover products and independent shops around you. Place orders with convenient <b>Cash on Delivery</b>, pay at your doorstep.</p>
+    <div class="hero-buttons">
+      <button class="primary" id="exploreBtn">Explore catalog <span>↗</span></button>
+      <button class="outline" id="howBtn">▷ &nbsp; How it works</button>
+    </div>
+    <div class="hero-proof">
+      <div class="proof-avatars"><span>R</span><span>A</span><span>S</span></div>
+      <span><b>Verified Local Shops · Cash on Delivery</b><small>Safe, fast doorstep delivery.</small></span>
+    </div>
+  </div>
+  <div class="hero-note"><span class="pulse"></span> DISCOVER SOMETHING LOCAL <span>01 / 03</span></div>
+  <div class="hero-controls">
+    <button id="muteBtn" aria-label="Toggle video sound">♫ Sound off</button>
+    <button id="pauseBtn" aria-label="Pause background video">Ⅱ Pause video</button>
+  </div>
+</section>
+
+<section class="category-section" id="categories">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow dark">A WORLD OF LOCAL FINDS</span>
+      <h2>What are you looking for?</h2>
+    </div>
+    <div class="carousel-actions">
+      <button id="catPrev" aria-label="Previous categories">←</button>
+      <button id="catNext" aria-label="Next categories">→</button>
+    </div>
+  </div>
+  <div class="category-track" id="categoryTrack">
+    <button class="category-card active" data-category="All"><span class="cat-art all-art">✶</span><span><b>Everything</b><small>Explore it all</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Groceries"><span class="cat-art grocery-art">🥬</span><span><b>Groceries</b><small>Fresh daily staples</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Food & Bakery"><span class="cat-art food-art">🥐</span><span><b>Food & bakery</b><small>Artisan treats</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Dairy & Cold"><span class="cat-art dairy-art">🥛</span><span><b>Dairy & cold</b><small>Farm fresh</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Fashion"><span class="cat-art fashion-art">🧥</span><span><b>Fashion</b><small>Handpicked style</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Electronics"><span class="cat-art tech-art">🎧</span><span><b>Electronics</b><small>Smart devices</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Home & Living"><span class="cat-art home-art">🪴</span><span><b>Home & living</b><small>Make it cozy</small></span><i>↗</i></button>
+    <button class="category-card" data-category="Beauty & Ritual"><span class="cat-art beauty-art">🌸</span><span><b>Beauty & ritual</b><small>Wellness & care</small></span><i>↗</i></button>
+  </div>
+  <div class="ticker">
+    <span>✶ PAY CASH ON DELIVERY</span>
+    <span>✶ DIRECT FROM NEIGHBOURHOOD SHOPS</span>
+    <span>✶ SUPPORT LOCAL SELLERS</span>
+    <span>✶ 100% QUALITY GUARANTEED</span>
+  </div>
+</section>
+
+<section class="discover" id="discover">
+  <div class="section-head">
+    <div>
+      <span class="eyebrow dark">YOUR NEXT GREAT FIND</span>
+      <h2>Product Catalog</h2>
+      <p class="section-sub">Browse fresh arrivals from local verified vendors. All products eligible for <b>Cash on Delivery</b>.</p>
+    </div>
+    <button class="link-btn" id="allShopsBtn">Search all items ↗</button>
+  </div>
+  <div class="catalog-toolbar" aria-label="Catalog controls">
+    <label class="catalog-search">
+      <span aria-hidden="true">⌕</span>
+      <input id="catalogSearchInput" type="search" placeholder="Filter by product name, vendor, or subcategory…">
+      <button id="catalogSearchBtn" type="button">Search</button>
+    </label>
+    <div class="toolbar-select">
+      <label for="filterCategory">Category</label>
+      <select id="filterCategory">
+        <option value="All">All Categories</option>
+      </select>
+    </div>
+    <div class="toolbar-select">
+      <label for="sortProducts">Sort</label>
+      <select id="sortProducts">
+        <option value="newest">Newest first</option>
+        <option value="price-low">Price: Low to high</option>
+        <option value="price-high">Price: High to low</option>
+      </select>
+    </div>
+    <div class="toolbar-select">
+      <label for="showCount">Show</label>
+      <select id="showCount">
+        <option value="12">12 products</option>
+        <option value="24">24 products</option>
+        <option value="all">Show all</option>
+      </select>
+    </div>
+  </div>
+  <p class="results-message" id="resultsMessage">Loading marketplace catalog…</p>
+  <div class="product-grid" id="productGrid"></div>
+</section>
+
+<!-- Vendor Call To Action / Open Store Banner -->
+<section class="vendor-cta" id="vendorCtaSection">
+  <div class="cta-icon" id="vendorCtaIcon">↗</div>
+  <div id="vendorCtaContent">
+    <span class="eyebrow" id="vendorCtaEyebrow">HAVE A SHOP OF YOUR OWN?</span>
+    <h2 id="vendorCtaHeading">Enable your shop on MAXMARKET.</h2>
+    <p id="vendorCtaSub">Bring your products to neighbourhood customers. Submit a vendor request and start receiving <b>Cash on Delivery</b> orders once approved by admin.</p>
+  </div>
+  <div id="vendorCtaActions">
+    <button id="vendorRequestBtn" class="primary">Request to enable shop <span>→</span></button>
+    <button id="openStoreBtn" class="primary hidden" style="background:#20a34a;color:#122a16;font-size:14px;padding:15px 26px;">🏪 Open Store Dashboard <span>→</span></button>
+  </div>
+</section>
+
+<footer>
+  <a class="brand footer-brand" href="#home">
+    <img class="brand-logo" src="assets/maxmarket-logo.jpeg" alt="MaxMarket — Shop Local • Support Local • Grow Together">
+  </a>
+  <span>Discover local. Shop thoughtfully. Cash on Delivery guaranteed.</span>
+  <button id="adminLink" class="footer-admin">Admin & Vendor portal ↗</button>
+</footer>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<!-- Profile & Auth Dialog -->
+<dialog id="profileDialog" class="modal">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <span class="eyebrow dark">YOUR MAXMARKET ACCOUNT</span>
+  <h2 id="profileHeading">Welcome to MAXMARKET</h2>
+  <div id="signedOutPanel">
+    <p>Sign in using your Firebase provider to sync your orders, saved items, delivery address, or vendor shop.</p>
+    <button type="button" class="primary full" id="customerGoogleBtn">Continue with Google (Firebase)</button>
+    <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email & password —</div>
+    <label>Email<input id="customerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
+    <label>Password<input id="customerPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
+    <button type="button" class="primary full" id="customerLoginBtn">Sign in with Firebase</button>
+    <button type="button" class="secondary full" id="customerSignupBtn">Create new account</button>
+    <p class="fineprint" id="customerAuthMsg">Secured by Firebase Authentication.</p>
+  </div>
+  <div id="signedInPanel" class="hidden">
+    <p id="customerWelcome"></p>
+
+    <!-- Vendor Store Quick Action in Profile -->
+    <div id="vendorShopProfileBadge" class="hidden" style="background:#f0faf3;border:1px solid #b7e6c4;border-radius:8px;padding:12px;margin:10px 0;">
+      <b style="color:#166534;font-size:13px;" id="profileShopName">🏪 Your Store is Live!</b>
+      <p style="margin:4px 0 8px 0;font-size:11px;color:#1e4d2b;">Manage your product catalog, update prices/stock, and fulfill incoming Cash on Delivery orders.</p>
+      <button type="button" class="primary full" id="profileOpenStoreBtn" style="background:#16a34a;color:white;padding:10px;font-size:13px;">🏪 Open Store Dashboard →</button>
+    </div>
+
+    <div id="vendorPendingProfileBadge" class="hidden" style="background:#fef0c7;border:1px solid #fedf89;border-radius:8px;padding:10px;margin:10px 0;">
+      <b style="color:#b54708;font-size:13px;">⏳ Shop Request Under Review</b>
+      <p style="margin:2px 0 0 0;font-size:11px;color:#7a2e0e;">Your shop enablement request is currently pending admin approval.</p>
+    </div>
+
+    <label>Your full name<input id="customerNameInput" placeholder="Full name"></label>
+    <label>Phone (for COD orders)<input id="customerPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
+    <button type="button" class="primary full" id="saveCustomerProfileBtn">Save profile</button>
+    <button type="button" class="secondary full" id="viewMyOrdersBtn" style="margin-top:8px;">📦 View My Orders</button>
+    <button type="button" class="secondary full" id="customerLogoutBtn" style="margin-top:8px;">Sign out</button>
+    <p class="fineprint" id="customerProfileMsg"></p>
+  </div>
+</dialog>
+
+<!-- Vendor Shop Request Dialog -->
+<dialog id="requestDialog" class="modal">
+  <form id="requestForm">
+    <button type="button" class="close" id="closeRequest">×</button>
+    <span class="eyebrow dark">JOIN THE MARKETPLACE</span>
+    <h2>Request to Enable Your Shop</h2>
+    <p>Submit your shop details for administrator review. Once the admin allows your request, your shop and products will go live.</p>
+    <label>Shop / Business Name *<input required name="shopName" placeholder="e.g. Green Basket Organics"></label>
+    <label>Owner Full Name *<input required name="ownerName" placeholder="e.g. Ramesh Patel"></label>
+    <label>Contact Email *<input required type="email" name="email" id="reqEmailInput" placeholder="owner@example.com"></label>
+    <label>Phone Number *<input required type="tel" name="phone" placeholder="+91 98765 43210"></label>
+    <div class="checkout-grid">
+      <label>City *<input required name="city" value="Mumbai" placeholder="City"></label>
+      <label>Area / Street<input name="address" placeholder="e.g. Bandra West, Market Rd"></label>
+    </div>
+    <label>What products do you sell? *<textarea required name="description" rows="3" placeholder="Tell us about the products and categories your shop offers…"></textarea></label>
+    <button class="primary full" type="submit" id="submitRequestBtn">Submit Shop Request <span>→</span></button>
+    <p class="fineprint" id="requestNote">Your request is sent to the backend admin panel for review and approval.</p>
+  </form>
+</dialog>
+
+<!-- Cart & Cash on Delivery (COD) Checkout Dialog -->
+<dialog id="cartDialog" class="modal" style="max-width:540px;">
+  <form id="checkoutForm">
+    <button type="button" class="close" id="closeCart">×</button>
+    <span class="eyebrow dark">SHOPPING CART & CHECKOUT</span>
+    <h2>Order with Cash on Delivery</h2>
+
+    <div class="cod-banner">
+      <span class="cod-icon">💵</span>
+      <div>
+        <b>Cash on Delivery (COD) ONLY</b>
+        <p>No upfront payment or card needed. Simply pay cash to the courier when your package arrives at your door.</p>
+      </div>
+    </div>
+
+    <div id="cartItemsContainer" class="cart-items-list">
+      <!-- Items dynamically populated -->
+    </div>
+
+    <div class="cart-totals">
+      <div class="row-total"><span>Items Subtotal</span><span id="cartSubtotalText">₹0.00</span></div>
+      <div class="row-total"><span>Delivery Fee (Local)</span><span style="color:#166534;font-weight:700;">FREE</span></div>
+      <div class="row-total"><span>Payment Method</span><span style="font-weight:700;color:var(--dark);">Cash on Delivery</span></div>
+      <div class="grand-total"><span>Total Cash to Pay</span><span id="cartGrandTotalText">₹0.00</span></div>
+    </div>
+
+    <div class="checkout-form" style="margin-top:14px;">
+      <h3 style="font-size:14px;margin-bottom:8px;">Doorstep Delivery Address</h3>
+      <label>Recipient Name *<input required id="codCustomerName" placeholder="Full name of person receiving order"></label>
+      <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
+      <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. Flat 302, Green Heights, SV Road"></label>
+      <div class="checkout-grid">
+        <label>Area / Landmark<input id="codCustomerArea" placeholder="e.g. Bandra West"></label>
+        <label>City<input id="codCustomerCity" value="Mumbai" placeholder="City"></label>
+      </div>
+      <label>Special Delivery Instructions (optional)<input id="codNotes" placeholder="e.g. Ring the doorbell, leave with guard"></label>
+    </div>
+
+    <button type="submit" class="primary full" id="placeOrderBtn" style="margin-top:14px;">
+      Confirm Order — Pay Cash on Delivery <span>→</span>
+    </button>
+    <p class="fineprint" style="text-align:center;margin-top:8px;">You will receive your Order Confirmation immediately.</p>
+  </form>
+</dialog>
+
+<!-- Order Placed Success Dialog -->
+<dialog id="orderSuccessDialog" class="modal" style="text-align:center;max-width:460px;">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <div style="font-size:48px;margin-bottom:8px;">🎉</div>
+  <span class="eyebrow dark">ORDER CONFIRMED</span>
+  <h2>Thank you for your order!</h2>
+  <div style="background:#f0faf3;border:1px solid #b7e6c4;border-radius:8px;padding:12px;margin:12px 0;text-align:left;">
+    <p style="margin:0 0 6px 0;font-size:12px;">Order ID: <b id="successOrderId" style="font-size:14px;color:#166534;"></b></p>
+    <p style="margin:0 0 6px 0;font-size:12px;">Payment: <b style="color:#166534;">Cash on Delivery (COD)</b></p>
+    <p style="margin:0;font-size:12px;">Total to pay upon delivery: <b id="successOrderAmount" style="font-size:15px;color:#0b3d91;"></b></p>
+  </div>
+  <p style="font-size:13px;line-height:1.6;color:var(--muted);margin-bottom:16px;">
+    Our local partner shops have received your order. Please keep the exact cash amount ready for the delivery partner.
+  </p>
+  <button type="button" class="primary full" id="successViewOrdersBtn">View My Orders →</button>
+  <button type="button" class="secondary full" id="successContinueBtn" style="margin-top:8px;">Continue Shopping</button>
+</dialog>
+
+<!-- Customer Orders History Dialog -->
+<dialog id="myOrdersDialog" class="modal orders-modal" style="max-width:560px;">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <span class="eyebrow dark">YOUR ORDER HISTORY</span>
+  <h2>Cash on Delivery Orders</h2>
+  <div id="orderPhoneFilterRow" style="margin-bottom:12px;display:flex;gap:8px;">
+    <input id="orderLookupPhone" type="tel" placeholder="Search orders by phone number…" style="flex:1;">
+    <button type="button" class="primary" id="lookupOrdersBtn" style="padding:8px 14px;font-size:12px;">Search</button>
+  </div>
+  <div id="ordersListContainer" class="orders-list">
+    <p class="muted">Loading orders…</p>
+  </div>
+</dialog>
+
+<!-- Area & Location Dialog -->
+<dialog id="areaDialog" class="modal">
+  <form id="areaForm">
+    <button type="button" class="close" id="closeArea">×</button>
+    <span class="eyebrow dark">SHOP NEAR YOU</span>
+    <h2>Where should we look?</h2>
+    <p>Enter your city or neighbourhood to personalise your marketplace.</p>
+    <label>Area<input required id="areaInput" placeholder="City or neighbourhood"></label>
+    <button type="button" class="secondary full" id="detectLocationBtn">⌖ Detect my current location</button>
+    <p class="fineprint" id="locationMsg">Location is saved to your profile when you sign in.</p>
+    <button class="primary full" type="submit">Save location →</button>
+  </form>
+</dialog>
+
+<!-- How it works Dialog -->
+<dialog id="howDialog" class="modal">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <span class="eyebrow dark">HOW MAXMARKET WORKS</span>
+  <h2>Local finds, made simple.</h2>
+  <div class="how-steps">
+    <p><b>01 — Discover</b><br>Browse verified local shops and authentic products in your area.</p>
+    <p><b>02 — Order with Cash on Delivery</b><br>Add items to cart and check out. No card or prepayment needed.</p>
+    <p><b>03 — Pay at Your Door</b><br>Inspect your order when it arrives and pay cash directly to the courier.</p>
+  </div>
+  <button class="primary full" id="howDone">Let's explore →</button>
+</dialog>
+
+<!-- Firebase SDK Scripts -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="js/config.js"></script>
+<script src="js/firebase-init.js"></script>
+<script src="js/home.js"></script>
+</body>
+</html>

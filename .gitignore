@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.db-journal
+.venv/
+env/
+.DS_Store

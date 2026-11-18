@@ -1,0 +1,1055 @@
+let categories = [], vendors = [], products = [], vendorRequests = [], orders = [], user = null;
+let currentVendorShop = null;
+let isVendorView = false;
+let selectedGoogleImageUrl = '';
+let googleImageStart = 0;
+let googlePendingImages = [];
+let currentTab = 'catalog';
+
+const $ = id => document.getElementById(id);
+const msg = (id, text, ok = false) => {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'msg ' + (ok ? 'ok' : 'error');
+};
+
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
+const escapeAttr = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
+const money = n => new Intl.NumberFormat('en-IN', {
+  style: 'currency', currency: 'INR', maximumFractionDigits: 2
+}).format(Number(n || 0));
+
+// --- Auth Handling ---
+function setAuthView(authenticated) {
+  $('loginView').classList.toggle('hidden', authenticated);
+  $('appView').classList.toggle('hidden', !authenticated);
+}
+
+async function acceptSession(userData, token = null) {
+  try {
+    if (token) {
+      window.sessionStorage.setItem('mm_admin_token', token);
+    }
+    user = userData;
+
+    // Check user role and vendor status from backend
+    const myShopRes = await window.mmApiFetch('/vendor/my-shop').catch(() => ({ has_shop: false }));
+    const profileRes = await window.mmApiFetch('/customer/profile').catch(() => ({}));
+
+    if (myShopRes.has_shop) {
+      currentVendorShop = myShopRes.vendor;
+      isVendorView = (profileRes.role !== 'admin' && user.email !== 'vsssteam05@gmail.com');
+    } else {
+      currentVendorShop = null;
+      isVendorView = false;
+    }
+
+    if (!isVendorView && profileRes.role !== 'admin' && user.email !== 'vsssteam05@gmail.com' && !window.sessionStorage.getItem('mm_admin_token')) {
+      throw new Error('This account (' + (user.email || 'user') + ') does not have an approved shop or admin privileges.');
+    }
+
+    setAuthView(true);
+    configurePortalRoleUI();
+    await loadAll();
+    msg('authMsg', '');
+  } catch (e) {
+    user = null;
+    currentVendorShop = null;
+    window.sessionStorage.removeItem('mm_admin_token');
+    window.sessionStorage.removeItem('mm_user_role');
+    setAuthView(false);
+    msg('authMsg', e.message);
+    if (window.mmFirebaseAuth?.currentUser) {
+      await window.mmFirebaseAuth.signOut().catch(() => {});
+    }
+  }
+}
+
+function configurePortalRoleUI() {
+  const rolePill = $('rolePill');
+  const portalTitle = $('portalTitle');
+  const portalSub = $('portalSubheading');
+
+  const tabVendors = $('tabVendorsBtn');
+  const tabRequests = $('tabRequestsBtn');
+  const tabMyShop = $('tabMyShopBtn');
+  const tabCategories = $('tabCategoriesBtn');
+  const adminStats = $('adminStatsSection');
+  const vendorStats = $('vendorStatsSection');
+
+  if (isVendorView && currentVendorShop) {
+    // VENDOR STORE VIEW
+    portalTitle.textContent = currentVendorShop.name;
+    portalSub.textContent = 'Store Manager · Live on MAXMARKET';
+    rolePill.textContent = '🏪 Approved Vendor';
+    rolePill.style.background = '#d1fadf';
+    rolePill.style.color = '#027a48';
+
+    $('catalogHeading').textContent = 'My Store Products';
+    $('catalogSub').textContent = `Manage products from ${currentVendorShop.name} available for Cash on Delivery.`;
+    $('ordersHeading').textContent = 'My Customer Orders (COD)';
+    $('ordersSub').textContent = `Cash on Delivery orders placed for ${currentVendorShop.name}.`;
+
+    tabVendors?.classList.add('hidden');
+    tabRequests?.classList.add('hidden');
+    tabCategories?.classList.add('hidden');
+    tabMyShop?.classList.remove('hidden');
+
+    adminStats?.classList.add('hidden');
+    vendorStats?.classList.remove('hidden');
+
+    // Pre-fill my shop details
+    $('myShopNameInput').value = currentVendorShop.name || '';
+    $('myShopOwnerInput').value = currentVendorShop.owner_name || '';
+    $('myShopPhoneInput').value = currentVendorShop.phone || '';
+    $('myShopCityInput').value = currentVendorShop.city || '';
+    $('myShopAddressInput').value = currentVendorShop.address || '';
+    $('myShopDescInput').value = currentVendorShop.description || '';
+  } else {
+    // PLATFORM ADMINISTRATOR VIEW
+    portalTitle.textContent = 'Max Market';
+    portalSub.textContent = 'Admin Control Center · Catalog, Vendors, & COD Orders';
+    rolePill.textContent = '⚙️ Administrator';
+    rolePill.style.background = '#e0f2fe';
+    rolePill.style.color = '#0369a1';
+
+    $('catalogHeading').textContent = 'Product Catalog';
+    $('catalogSub').textContent = 'Manage marketplace products available for Cash on Delivery.';
+    $('ordersHeading').textContent = 'Cash on Delivery Orders';
+    $('ordersSub').textContent = 'Customer orders requiring cash payment upon doorstep delivery.';
+
+    tabVendors?.classList.remove('hidden');
+    tabRequests?.classList.remove('hidden');
+    tabCategories?.classList.remove('hidden');
+    tabMyShop?.classList.add('hidden');
+
+    adminStats?.classList.remove('hidden');
+    vendorStats?.classList.add('hidden');
+  }
+}
+
+// Auth Handlers
+$('loginBtn').onclick = async () => {
+  try {
+    msg('authMsg', 'Signing in with Firebase…');
+    const cred = await window.mmFirebaseAuth.signInWithEmailAndPassword($('email').value.trim(), $('password').value);
+    await acceptSession(cred.user);
+  } catch (e) {
+    msg('authMsg', e.message);
+  }
+};
+
+$('googleLoginBtn').onclick = async () => {
+  try {
+    msg('authMsg', 'Connecting with Google…');
+    const cred = await window.mmFirebaseAuth.signInWithPopup(window.mmGoogleProvider);
+    await acceptSession(cred.user);
+  } catch (e) {
+    msg('authMsg', e.message);
+  }
+};
+
+$('demoAdminBtn').onclick = async () => {
+  try {
+    msg('authMsg', 'Signing in as Administrator…');
+    const res = await window.mmApiFetch('/auth/login-admin', {
+      method: 'POST',
+      body: { demo_mode: true }
+    });
+    window.sessionStorage.setItem('mm_admin_token', res.token);
+    window.sessionStorage.setItem('mm_user_role', 'admin');
+    await acceptSession({
+      uid: res.user.uid,
+      email: res.user.email,
+      displayName: res.user.full_name,
+      getIdToken: async () => res.token
+    }, res.token);
+  } catch (e) {
+    msg('authMsg', e.message);
+  }
+};
+
+$('demoVendorBtn').onclick = async () => {
+  try {
+    msg('authMsg', 'Signing in as Approved Vendor…');
+    const res = await window.mmApiFetch('/auth/login-vendor', {
+      method: 'POST',
+      body: {}
+    });
+    window.sessionStorage.setItem('mm_admin_token', res.token);
+    window.sessionStorage.setItem('mm_user_role', 'vendor');
+    await acceptSession({
+      uid: res.user.uid,
+      email: res.user.email,
+      displayName: res.user.full_name,
+      getIdToken: async () => res.token
+    }, res.token);
+  } catch (e) {
+    msg('authMsg', e.message);
+  }
+};
+
+$('logoutBtn').onclick = async () => {
+  window.sessionStorage.removeItem('mm_admin_token');
+  window.sessionStorage.removeItem('mm_user_role');
+  user = null;
+  currentVendorShop = null;
+  if (window.mmFirebaseAuth?.currentUser) {
+    await window.mmFirebaseAuth.signOut().catch(() => {});
+  }
+  setAuthView(false);
+};
+
+window.mmFirebaseAuth?.onAuthStateChanged(async firebaseUser => {
+  if (firebaseUser) {
+    await acceptSession(firebaseUser);
+  } else if (!window.sessionStorage.getItem('mm_admin_token')) {
+    user = null;
+    currentVendorShop = null;
+    setAuthView(false);
+  }
+});
+
+// Check existing session
+async function init() {
+  const token = window.sessionStorage.getItem('mm_admin_token');
+  if (token) {
+    await acceptSession({
+      uid: 'saved-session-user',
+      email: 'vsssteam05@gmail.com',
+      getIdToken: async () => token
+    }, token);
+    return;
+  }
+  const fbUser = window.mmFirebaseAuth?.currentUser;
+  if (fbUser) {
+    await acceptSession(fbUser);
+  } else {
+    setAuthView(false);
+  }
+}
+
+// --- Data Loading ---
+async function loadAll() {
+  try {
+    if (isVendorView && currentVendorShop) {
+      const myShopData = await window.mmApiFetch('/vendor/my-shop');
+      currentVendorShop = myShopData.vendor || currentVendorShop;
+      products = myShopData.products || [];
+      orders = myShopData.orders || [];
+      categories = await window.mmApiFetch('/categories').catch(() => []);
+
+      $('vendorProductCount').textContent = products.length;
+      $('vendorOrderCount').textContent = orders.length;
+      const totalVolume = orders.reduce((sum, o) => sum + (o.vendor_subtotal || o.total_amount || 0), 0);
+      $('vendorTotalEarnings').textContent = money(totalVolume);
+      $('tabOrderBadge').textContent = orders.filter(x => x.order_status === 'Pending').length;
+
+      renderSelects();
+      renderProducts();
+      renderOrders();
+    } else {
+      const [c, v, p, r, o] = await Promise.all([
+        window.mmApiFetch('/categories').catch(() => []),
+        window.mmApiFetch('/vendors').catch(() => []),
+        window.mmApiFetch('/products').catch(() => []),
+        window.mmApiFetch('/vendor-requests').catch(() => []),
+        window.mmApiFetch('/orders').catch(() => [])
+      ]);
+
+      categories = c || [];
+      vendors = v || [];
+      products = p || [];
+      vendorRequests = r || [];
+      orders = o || [];
+
+      const pendingRequests = vendorRequests.filter(x => x.status === 'pending').length;
+      const pendingOrders = orders.filter(x => x.order_status === 'Pending').length;
+
+      $('productCount').textContent = products.length;
+      $('vendorCount').textContent = vendors.length;
+      $('categoryCount').textContent = categories.length;
+      $('pendingRequestCount').textContent = pendingRequests;
+      $('orderCount').textContent = orders.length;
+
+      $('tabReqBadge').textContent = pendingRequests;
+      $('tabOrderBadge').textContent = pendingOrders;
+
+      renderSelects();
+      renderProducts();
+      renderVendors();
+      renderVendorRequests();
+      renderOrders();
+      renderCategoriesList();
+    }
+  } catch (err) {
+    console.error('loadAll error:', err);
+    msg('productMsg', err.message);
+  }
+}
+
+// --- Tab Switching ---
+window.switchTab = function (tab) {
+  currentTab = tab;
+  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories'].forEach(t => {
+    const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
+    const sec = $(`${t}Section`);
+    if (btn) btn.classList.toggle('active', t === tab);
+    if (sec) sec.classList.toggle('hidden', t !== tab);
+  });
+
+  $('vendorFormPage').classList.add('hidden');
+  $('productFormPage').classList.add('hidden');
+};
+
+function showPage(page) {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+    const el = $(id);
+    if (el) el.classList.add('hidden');
+  });
+
+  if (page === 'vendor') {
+    $('vendorFormPage').classList.remove('hidden');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else if (page === 'product') {
+    $('productFormPage').classList.remove('hidden');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else {
+    switchTab(currentTab);
+  }
+}
+
+$('addVendorTopBtn').onclick = () => showPage('vendor');
+$('addProductTopBtn').onclick = () => showPage('product');
+$('backFromVendorBtn').onclick = () => showPage('home');
+$('backFromProductBtn').onclick = () => showPage('home');
+
+function renderSelects() {
+  $('productCategory').innerHTML = '<option value="">Select category *</option>' +
+    categories.map(x => `<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');
+
+  const vSelect = $('productVendor');
+  if (isVendorView && currentVendorShop) {
+    vSelect.innerHTML = `<option value="${currentVendorShop.id}" selected>${escapeHtml(currentVendorShop.name)} (My Store)</option>`;
+    vSelect.disabled = true;
+  } else {
+    vSelect.disabled = false;
+    vSelect.innerHTML = '<option value="">Select vendor shop *</option>' +
+      vendors.map(x => `<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');
+  }
+}
+
+// --- Vendor Requests (Admin Workflow) ---
+function renderVendorRequests() {
+  const container = $('requestsBody');
+  if (!container) return;
+  const filter = $('requestStatusFilter')?.value;
+  let list = [...vendorRequests];
+  if (filter) list = list.filter(r => r.status === filter);
+
+  if (!list.length) {
+    container.innerHTML = '<div class="empty-state">No vendor requests matching filter.</div>';
+    return;
+  }
+
+  container.innerHTML = list.map(req => {
+    const isPending = req.status === 'pending';
+    const isApproved = req.status === 'approved';
+    const statusColor = isPending ? '#b54708' : (isApproved ? '#027a48' : '#b42318');
+    const statusBg = isPending ? '#fef0c7' : (isApproved ? '#d1fadf' : '#fee4e2');
+
+    return `
+      <div class="request-card">
+        <div class="req-header">
+          <div>
+            <h3 style="margin:0 0 4px 0;font-size:16px;">${escapeHtml(req.shop_name)}</h3>
+            <span class="muted" style="font-size:12px;">Submitted: ${new Date(req.created_at).toLocaleString()}</span>
+          </div>
+          <span style="background:${statusBg};color:${statusColor};padding:4px 10px;border-radius:12px;font-size:11px;font-weight:800;text-transform:uppercase;">
+            ${escapeHtml(req.status)}
+          </span>
+        </div>
+
+        <div class="req-details">
+          <div><b>Owner:</b> ${escapeHtml(req.owner_name)}</div>
+          <div><b>Email:</b> ${escapeHtml(req.email)}</div>
+          <div><b>Phone:</b> ${escapeHtml(req.phone)}</div>
+          <div><b>City:</b> ${escapeHtml(req.city || 'Not provided')}</div>
+          <div><b>Address:</b> ${escapeHtml(req.address || 'Not provided')}</div>
+          <div><b>Request ID:</b> ${escapeHtml(req.id)}</div>
+        </div>
+
+        <div class="req-desc">
+          <b>Shop Description & Products Sold:</b><br>
+          ${escapeHtml(req.description || 'No description provided.')}
+        </div>
+
+        ${isPending ? `
+          <div class="req-actions">
+            <button class="btn-reject" onclick="rejectVendorRequest('${req.id}')">✕ Reject Request</button>
+            <button class="btn-approve" onclick="approveVendorRequest('${req.id}')">✓ Approve & Enable Shop</button>
+          </div>
+        ` : `
+          <div style="font-size:12px;color:#64748b;text-align:right;">
+            Request status: <b>${escapeHtml(req.status)}</b>
+          </div>
+        `}
+      </div>
+    `;
+  }).join('');
+}
+
+if ($('requestStatusFilter')) $('requestStatusFilter').onchange = renderVendorRequests;
+
+window.approveVendorRequest = async function (id) {
+  if (!confirm('Approve this shop? This will automatically create an active vendor in the catalog.')) return;
+  try {
+    const res = await window.mmApiFetch(`/vendor-requests/${id}/approve`, { method: 'POST' });
+    alert(res.message || 'Shop enabled successfully!');
+    await loadAll();
+  } catch (err) {
+    alert('Approval failed: ' + err.message);
+  }
+};
+
+window.rejectVendorRequest = async function (id) {
+  const reason = prompt('Enter rejection reason (optional):', 'Does not meet marketplace standards');
+  if (reason === null) return;
+  try {
+    await window.mmApiFetch(`/vendor-requests/${id}/reject`, {
+      method: 'POST',
+      body: { admin_notes: reason }
+    });
+    alert('Vendor request marked as rejected.');
+    await loadAll();
+  } catch (err) {
+    alert('Rejection failed: ' + err.message);
+  }
+};
+
+// --- Orders (Cash on Delivery ONLY) ---
+function renderOrders() {
+  const container = $('ordersBody');
+  const q = ($('orderSearch')?.value || '').toLowerCase();
+  let list = orders.filter(o =>
+    (o.id || '').toLowerCase().includes(q) ||
+    (o.customer_name || '').toLowerCase().includes(q) ||
+    (o.customer_phone || '').toLowerCase().includes(q)
+  );
+
+  if (!list.length) {
+    container.innerHTML = '<div class="empty-state">No orders found.</div>';
+    return;
+  }
+
+  container.innerHTML = list.map(o => {
+    const items = o.items || [];
+    const itemsHtml = items.map(i => `
+      <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;">
+        <span>${i.quantity}x ${escapeHtml(i.name)} <small class="muted">(${escapeHtml(i.vendor_name || '')})</small></span>
+        <b>${money(i.subtotal || (i.price * i.quantity))}</b>
+      </div>
+    `).join('') || '<div class="muted">No items list</div>';
+
+    return `
+      <div class="admin-order-card">
+        <div class="row" style="margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0 0 2px 0;">${escapeHtml(o.id)}</h3>
+            <span class="muted" style="font-size:12px;">Placed on: ${new Date(o.created_at).toLocaleString()}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label style="font-size:12px;font-weight:700;">Status:</label>
+            <select class="order-status-select" onchange="updateOrderStatus('${o.id}', this.value)">
+              <option value="Pending" ${o.order_status === 'Pending' ? 'selected' : ''}>Pending</option>
+              <option value="Confirmed" ${o.order_status === 'Confirmed' ? 'selected' : ''}>Confirmed</option>
+              <option value="Out for Delivery" ${o.order_status === 'Out for Delivery' ? 'selected' : ''}>Out for Delivery</option>
+              <option value="Delivered" ${o.order_status === 'Delivered' ? 'selected' : ''}>Delivered (Cash Collected)</option>
+              <option value="Cancelled" ${o.order_status === 'Cancelled' ? 'selected' : ''}>Cancelled</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;padding:12px;border-radius:8px;font-size:13px;margin-bottom:10px;">
+          <div>
+            <b>Customer & Delivery Contact:</b><br>
+            Name: ${escapeHtml(o.customer_name)}<br>
+            Phone: <a href="tel:${escapeHtml(o.customer_phone)}">${escapeHtml(o.customer_phone)}</a><br>
+            Email: ${escapeHtml(o.customer_email || 'Not provided')}
+          </div>
+          <div>
+            <b>Delivery Address:</b><br>
+            ${escapeHtml(o.delivery_address)}<br>
+            ${escapeHtml(o.delivery_area || '')}${o.delivery_city ? ', ' + escapeHtml(o.delivery_city) : ''}<br>
+            ${o.notes ? `<i>Note: ${escapeHtml(o.notes)}</i>` : ''}
+          </div>
+        </div>
+
+        <div style="background:#fff;border:1px solid #edf2f7;border-radius:6px;padding:8px 12px;margin-bottom:8px;">
+          <b>Ordered Items:</b>
+          ${itemsHtml}
+        </div>
+
+        <div class="row" style="border-top:1px dashed #cbd5e1;padding-top:8px;">
+          <span style="font-size:12px;color:#166534;font-weight:700;">💵 Payment: Cash on Delivery (COD) · ${escapeHtml(o.payment_status || 'Pending')}</span>
+          <span style="font-size:16px;font-weight:800;color:#0b3d91;">Total to Collect: ${money(o.vendor_subtotal || o.total_amount)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+$('orderSearch').oninput = renderOrders;
+
+window.updateOrderStatus = async function (orderId, newStatus) {
+  try {
+    await window.mmApiFetch(`/orders/${orderId}/status`, {
+      method: 'PUT',
+      body: { status: newStatus }
+    });
+    const order = orders.find(x => x.id === orderId);
+    if (order) order.order_status = newStatus;
+    renderOrders();
+    alert(`Order ${orderId} updated to ${newStatus}`);
+  } catch (err) {
+    alert('Could not update order status: ' + err.message);
+  }
+};
+
+// --- Product Operations ---
+$('search').oninput = renderProducts;
+
+function renderProducts() {
+  const q = $('search').value.toLowerCase();
+  const list = products.filter(p => [p.name, p.subcategory, p.categories?.name, p.vendors?.name].join(' ').toLowerCase().includes(q));
+
+  $('productsBody').innerHTML = list.map(p => `
+    <article class="product-card">
+      <div class="product-image-wrap">
+        ${p.image_url ? `<img class="product-image clickable" src="${escapeAttr(p.image_url)}" onclick="previewProduct('${p.id}')">` : '<div class="no-image">No image</div>'}
+      </div>
+      <div class="product-card-body">
+        <button class="link-button product-name" onclick="previewProduct('${p.id}')"><b>${escapeHtml(p.name)}</b></button>
+        <p class="muted">${escapeHtml(p.categories?.name || '')} · ${escapeHtml(p.vendors?.name || currentVendorShop?.name || '')}</p>
+        <strong>${money(p.price)}</strong>
+        <p class="muted" style="font-size:12px;margin:4px 0;">Stock: ${p.stock_quantity} ${escapeHtml(p.unit || 'piece')}</p>
+        <div class="card-actions">
+          <button class="small" onclick="editProduct('${p.id}')">Edit</button>
+          <button class="danger small" onclick="deleteProduct('${p.id}')">Delete</button>
+        </div>
+      </div>
+    </article>
+  `).join('') || '<div class="empty-state">No products found.</div>';
+}
+
+// Add Product
+$('addProductBtn').onclick = async () => {
+  const name = $('productName').value.trim();
+  const category_id = $('productCategory').value;
+  const vendor_id = (isVendorView && currentVendorShop) ? currentVendorShop.id : $('productVendor').value;
+  const price = $('price').value;
+
+  if (!name || !category_id || !vendor_id || !price) {
+    return msg('productMsg', 'Product name, category, and price are required.');
+  }
+
+  let image_url = selectedGoogleImageUrl || null;
+  const file = $('productImage').files[0] || $('productCamera').files[0];
+  if (file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+      image_url = up.url;
+    } catch (err) {
+      return msg('productMsg', 'Image upload failed: ' + err.message);
+    }
+  }
+
+  const payload = {
+    name,
+    category_id,
+    vendor_id,
+    subcategory: $('subcategory').value.trim(),
+    description: $('productDescription').value.trim(),
+    price: Number(price || 0),
+    stock_quantity: Number($('stock').value || 10),
+    unit: $('unit').value,
+    image_url: image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
+    status: 'active'
+  };
+
+  try {
+    await window.mmApiFetch('/products', { method: 'POST', body: payload });
+    msg('productMsg', 'Product saved to catalog.', true);
+    ['productName', 'subcategory', 'price', 'stock', 'productDescription', 'productImage', 'productCamera'].forEach(id => $(id).value = '');
+    selectedGoogleImageUrl = '';
+    showSelectedProductImage('');
+    await loadAll();
+    showPage('home');
+  } catch (err) {
+    msg('productMsg', 'Product save failed: ' + err.message);
+  }
+};
+
+window.previewProduct = id => {
+  const p = products.find(x => x.id === id);
+  if (!p) return;
+  openModal(`
+    <div class="preview">
+      <h2>${escapeHtml(p.name)}</h2>
+      ${p.image_url ? `<img class="preview-img" src="${escapeAttr(p.image_url)}">` : ''}
+      <div class="preview-grid">
+        <p><b>Category:</b><br>${escapeHtml(p.categories?.name || '')}</p>
+        <p><b>Vendor Shop:</b><br>${escapeHtml(p.vendors?.name || currentVendorShop?.name || '')}</p>
+        <p><b>Price:</b><br>${money(p.price)}</p>
+        <p><b>Stock:</b><br>${p.stock_quantity} ${escapeHtml(p.unit || 'piece')}</p>
+        <p><b>Payment:</b><br>Cash on Delivery (COD)</p>
+      </div>
+      <p><b>Description:</b></p>
+      <p class="description">${escapeHtml(p.description || 'No description provided.')}</p>
+      <div style="margin-top:14px;display:flex;gap:10px;">
+        <button onclick="editProduct('${p.id}')">Edit Product</button>
+        <button class="danger" onclick="deleteProduct('${p.id}')">Delete Product</button>
+      </div>
+    </div>
+  `);
+};
+
+window.editProduct = id => {
+  const p = products.find(x => x.id === id);
+  if (!p) return;
+  openModal(`
+    <h2>Edit Product</h2>
+    <div class="edit-grid">
+      <input id="ep_name" value="${escapeAttr(p.name)}" placeholder="Product name">
+      <select id="ep_category">${categories.map(c => `<option value="${c.id}" ${c.id === p.category_id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}</select>
+      ${!isVendorView ? `<select id="ep_vendor">${vendors.map(v => `<option value="${v.id}" ${v.id === p.vendor_id ? 'selected' : ''}>${escapeHtml(v.name)}</option>`).join('')}</select>` : ''}
+      <input id="ep_sub" value="${escapeAttr(p.subcategory || '')}" placeholder="Subcategory">
+      <input id="ep_price" type="number" step="0.01" value="${Number(p.price || 0)}" placeholder="Price">
+      <input id="ep_stock" type="number" step="1" value="${Number(p.stock_quantity || 0)}" placeholder="Stock">
+      <select id="ep_unit">${['piece', 'kg', 'g', 'L', 'ml', 'pack', 'box', 'bundle'].map(u => `<option ${u === p.unit ? 'selected' : ''}>${u}</option>`).join('')}</select>
+      <input id="ep_image" type="file" accept="image/*">
+      <textarea id="ep_desc" placeholder="Description">${escapeHtml(p.description || '')}</textarea>
+    </div>
+    ${p.image_url ? `<img class="edit-preview" src="${escapeAttr(p.image_url)}">` : ''}
+    <button onclick="saveProduct('${p.id}')">Save Changes</button>
+  `);
+};
+
+window.saveProduct = async id => {
+  const p = products.find(x => x.id === id);
+  if (!p) return;
+
+  let image_url = p.image_url;
+  const file = $('ep_image').files[0];
+  if (file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+      image_url = up.url;
+    } catch (err) {
+      return alert('Image upload failed: ' + err.message);
+    }
+  }
+
+  try {
+    await window.mmApiFetch(`/products/${id}`, {
+      method: 'PUT',
+      body: {
+        name: $('ep_name').value.trim(),
+        category_id: $('ep_category').value,
+        vendor_id: isVendorView ? currentVendorShop.id : ($('ep_vendor')?.value || p.vendor_id),
+        subcategory: $('ep_sub').value.trim(),
+        price: Number($('ep_price').value || 0),
+        stock_quantity: Number($('ep_stock').value || 0),
+        unit: $('ep_unit').value,
+        description: $('ep_desc').value.trim(),
+        image_url: image_url
+      }
+    });
+    closeModal();
+    await loadAll();
+  } catch (err) {
+    alert('Save failed: ' + err.message);
+  }
+};
+
+window.deleteProduct = async id => {
+  if (!confirm('Are you sure you want to delete this product?')) return;
+  try {
+    await window.mmApiFetch(`/products/${id}`, { method: 'DELETE' });
+    closeModal();
+    await loadAll();
+  } catch (err) {
+    alert('Delete failed: ' + err.message);
+  }
+};
+
+// --- Shop Profile Self-Service (Vendor Only) ---
+$('saveMyShopBtn').onclick = async () => {
+  const name = $('myShopNameInput').value.trim();
+  if (!name) return msg('myShopMsg', 'Shop name is required.');
+
+  let logo_url = currentVendorShop?.logo_url;
+  const file = $('myShopImageInput').files[0];
+  if (file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+      logo_url = up.url;
+    } catch (err) {
+      return msg('myShopMsg', 'Logo upload failed: ' + err.message);
+    }
+  }
+
+  try {
+    await window.mmApiFetch('/vendor/my-shop', {
+      method: 'PUT',
+      body: {
+        name,
+        owner_name: $('myShopOwnerInput').value.trim(),
+        phone: $('myShopPhoneInput').value.trim(),
+        city: $('myShopCityInput').value.trim(),
+        address: $('myShopAddressInput').value.trim(),
+        description: $('myShopDescInput').value.trim(),
+        logo_url
+      }
+    });
+    msg('myShopMsg', 'Shop details saved successfully!', true);
+    await loadAll();
+  } catch (err) {
+    msg('myShopMsg', err.message);
+  }
+};
+
+// --- Vendors Operations (Admin Only) ---
+if ($('vendorSearch')) $('vendorSearch').oninput = renderVendors;
+
+function renderVendors() {
+  const vBody = $('vendorsBody');
+  if (!vBody) return;
+  const q = ($('vendorSearch')?.value || '').toLowerCase();
+  const list = vendors.filter(v => [v.name, v.owner_name, v.phone, v.city, v.email].join(' ').toLowerCase().includes(q));
+
+  vBody.innerHTML = list.map(v => {
+    const count = products.filter(p => p.vendor_id === v.id).length;
+    return `
+      <article class="vendor-card" onclick="previewVendor('${v.id}')">
+        <div class="shop-photo">
+          ${v.logo_url ? `<img src="${escapeAttr(v.logo_url)}" alt="${escapeAttr(v.name)}">` : '<span>🏪</span>'}
+        </div>
+        <div class="vendor-card-body">
+          <h3>${escapeHtml(v.name)}</h3>
+          <p class="muted">${escapeHtml(v.city || '')}</p>
+          <span>${count} product${count === 1 ? '' : 's'}</span>
+          <div class="card-actions" onclick="event.stopPropagation()">
+            <button class="small" onclick="editVendor('${v.id}')">Edit</button>
+            <button class="danger small" onclick="deleteVendor('${v.id}')">Delete</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('') || '<div class="empty-state">No vendors found.</div>';
+}
+
+if ($('addVendorBtn')) {
+  $('addVendorBtn').onclick = async () => {
+    const name = $('vendorName').value.trim();
+    if (!name) return msg('vendorMsg', 'Enter a vendor/shop name.');
+
+    let logo_url = null;
+    const file = $('vendorImage').files[0];
+    if (file) {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+        logo_url = up.url;
+      } catch (err) {
+        return msg('vendorMsg', 'Logo upload failed: ' + err.message);
+      }
+    }
+
+    const payload = {
+      name,
+      owner_name: $('ownerName').value.trim(),
+      phone: $('vendorPhone').value.trim(),
+      email: $('vendorEmail').value.trim(),
+      address: $('vendorAddress').value.trim(),
+      city: $('vendorCity').value.trim(),
+      description: $('vendorDescription').value.trim(),
+      logo_url: logo_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
+      status: 'active'
+    };
+
+    try {
+      await window.mmApiFetch('/vendors', { method: 'POST', body: payload });
+      msg('vendorMsg', 'Vendor saved.', true);
+      ['vendorName', 'ownerName', 'vendorPhone', 'vendorEmail', 'vendorAddress', 'vendorCity', 'vendorDescription', 'vendorImage'].forEach(id => $(id).value = '');
+      await loadAll();
+      showPage('home');
+    } catch (err) {
+      msg('vendorMsg', err.message);
+    }
+  };
+}
+
+window.previewVendor = id => {
+  const v = vendors.find(x => x.id === id);
+  if (!v) return;
+  const vendorProducts = products.filter(p => p.vendor_id === id);
+
+  openModal(`
+    <div class="vendor-hero">
+      ${v.logo_url ? `<img class="vendor-detail-photo" src="${escapeAttr(v.logo_url)}">` : '<div class="vendor-detail-photo placeholder">🏪</div>'}
+      <div>
+        <h2>${escapeHtml(v.name)}</h2>
+        <p><b>Owner:</b> ${escapeHtml(v.owner_name || 'Not provided')}</p>
+        <p><b>Phone:</b> ${escapeHtml(v.phone || 'Not provided')} · <b>Email:</b> ${escapeHtml(v.email || 'Not provided')}</p>
+        <p><b>Location:</b> ${escapeHtml(v.address || '')}${v.city ? ', ' + escapeHtml(v.city) : ''}</p>
+      </div>
+    </div>
+    <p class="description" style="margin-top:14px;">${escapeHtml(v.description || '')}</p>
+    <div class="detail-actions">
+      <button onclick="editVendor('${v.id}')">Edit Shop</button>
+      <button class="danger" onclick="deleteVendor('${v.id}')">Delete Shop</button>
+    </div>
+    <h3 style="margin-top:20px;">Products from this Shop (${vendorProducts.length})</h3>
+    <div class="vendor-products">
+      ${vendorProducts.map(p => `
+        <div class="mini-product" onclick="previewProduct('${p.id}')">
+          ${p.image_url ? `<img src="${escapeAttr(p.image_url)}">` : '<div class="mini-placeholder">📦</div>'}
+          <div>
+            <b>${escapeHtml(p.name)}</b>
+            <p>${money(p.price)} · Stock: ${p.stock_quantity}</p>
+          </div>
+        </div>
+      `).join('') || '<div class="muted">No products yet from this shop.</div>'}
+    </div>
+  `);
+};
+
+window.editVendor = id => {
+  const v = vendors.find(x => x.id === id);
+  if (!v) return;
+  openModal(`
+    <h2>Edit Vendor Shop</h2>
+    <div class="edit-grid">
+      <input id="ev_name" value="${escapeAttr(v.name)}" placeholder="Shop name">
+      <input id="ev_owner" value="${escapeAttr(v.owner_name || '')}" placeholder="Owner name">
+      <input id="ev_phone" value="${escapeAttr(v.phone || '')}" placeholder="Phone">
+      <input id="ev_email" value="${escapeAttr(v.email || '')}" placeholder="Email">
+      <input id="ev_city" value="${escapeAttr(v.city || '')}" placeholder="City">
+      <input id="ev_address" value="${escapeAttr(v.address || '')}" placeholder="Address">
+      <input id="ev_image" type="file" accept="image/*">
+      <textarea id="ev_desc" placeholder="Description">${escapeHtml(v.description || '')}</textarea>
+    </div>
+    ${v.logo_url ? `<img class="edit-preview" src="${escapeAttr(v.logo_url)}">` : ''}
+    <button onclick="saveVendor('${v.id}')">Save Changes</button>
+  `);
+};
+
+window.saveVendor = async id => {
+  const v = vendors.find(x => x.id === id);
+  if (!v) return;
+
+  let logo_url = v.logo_url;
+  const file = $('ev_image').files[0];
+  if (file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+      logo_url = up.url;
+    } catch (err) {
+      return alert('Upload failed: ' + err.message);
+    }
+  }
+
+  try {
+    await window.mmApiFetch(`/vendors/${id}`, {
+      method: 'PUT',
+      body: {
+        name: $('ev_name').value.trim(),
+        owner_name: $('ev_owner').value.trim(),
+        phone: $('ev_phone').value.trim(),
+        email: $('ev_email').value.trim(),
+        address: $('ev_address').value.trim(),
+        city: $('ev_city').value.trim(),
+        description: $('ev_desc').value.trim(),
+        logo_url
+      }
+    });
+    closeModal();
+    await loadAll();
+  } catch (err) {
+    alert('Save failed: ' + err.message);
+  }
+};
+
+window.deleteVendor = async id => {
+  const count = products.filter(p => p.vendor_id === id).length;
+  if (!confirm(`Delete this vendor? ${count ? `This shop has ${count} product(s) which will also be deleted.` : ''}`)) return;
+  try {
+    await window.mmApiFetch(`/vendors/${id}`, { method: 'DELETE' });
+    closeModal();
+    await loadAll();
+  } catch (err) {
+    alert('Delete failed: ' + err.message);
+  }
+};
+
+// --- Categories Operations (Admin Only) ---
+if ($('addCategoryBtn')) {
+  $('addCategoryBtn').onclick = async () => {
+    const name = $('categoryName').value.trim();
+    if (!name) return msg('categoryMsg', 'Enter a category name.');
+    try {
+      await window.mmApiFetch('/categories', {
+        method: 'POST',
+        body: { name, description: $('categoryDescription').value.trim() }
+      });
+      msg('categoryMsg', 'Category saved.', true);
+      $('categoryName').value = '';
+      $('categoryDescription').value = '';
+      await loadAll();
+    } catch (err) {
+      msg('categoryMsg', err.message);
+    }
+  };
+}
+
+function renderCategoriesList() {
+  const container = $('categoriesList');
+  if (!container) return;
+  container.innerHTML = categories.map(c => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #edf2f7;">
+      <div>
+        <b>${escapeHtml(c.name)}</b>
+        <p class="muted" style="margin:2px 0;font-size:12px;">${escapeHtml(c.description || '')}</p>
+      </div>
+      <span class="badge-count">${products.filter(p => p.category_id === c.id).length} items</span>
+    </div>
+  `).join('') || '<div class="muted">No categories loaded.</div>';
+}
+
+// --- Image Picker & Google Image Recommendations ---
+function showSelectedProductImage(url, label = 'Selected Image') {
+  const box = $('selectedProductImagePreview');
+  if (!box) return;
+  if (url) {
+    box.classList.remove('hidden');
+    box.innerHTML = `<img src="${escapeAttr(url)}" alt="${escapeAttr(label)}"><div><b>${escapeHtml(label)}</b><br><span class="muted">This image will be used when you save the product.</span></div>`;
+  } else {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+  }
+}
+
+function renderGoogleImageResults(images, append = false) {
+  const box = $('googleImageResults');
+  if (!append) box.innerHTML = '';
+  images.forEach(im => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'google-image-card' + (selectedGoogleImageUrl === im.url ? ' selected' : '');
+    card.innerHTML = `
+      <img src="${escapeAttr(im.thumbnail || im.url)}" alt="${escapeAttr(im.title || 'Product image')}" loading="lazy">
+      <span>${escapeHtml(im.source || 'Product Image')}</span>
+      ${selectedGoogleImageUrl === im.url ? '<span class="selected-badge">Selected ✓</span>' : ''}
+    `;
+    card.onclick = () => {
+      selectedGoogleImageUrl = im.url;
+      document.querySelectorAll('.google-image-card').forEach(x => x.classList.remove('selected'));
+      document.querySelectorAll('.selected-badge').forEach(x => x.remove());
+      card.classList.add('selected');
+      const b = document.createElement('span');
+      b.className = 'selected-badge';
+      b.textContent = 'Selected ✓';
+      card.appendChild(b);
+      $('productImage').value = '';
+      $('productCamera').value = '';
+      showSelectedProductImage(im.url, 'Image selected');
+      msg('productMsg', 'Image recommendation selected. It will be saved with the product.', true);
+    };
+    box.appendChild(card);
+  });
+}
+
+$('chooseProductImageBtn').onclick = () => $('productImage').click();
+$('takeProductPhotoBtn').onclick = () => $('productCamera').click();
+
+$('productImage').onchange = () => {
+  const file = $('productImage').files[0];
+  if (!file) return;
+  selectedGoogleImageUrl = '';
+  $('productCamera').value = '';
+  showSelectedProductImage(URL.createObjectURL(file), 'File selected');
+};
+
+$('productCamera').onchange = () => {
+  const file = $('productCamera').files[0];
+  if (!file) return;
+  selectedGoogleImageUrl = '';
+  $('productImage').value = '';
+  showSelectedProductImage(URL.createObjectURL(file), 'Photo selected');
+};
+
+$('searchGoogleImagesBtn').onclick = async () => {
+  const q = $('productName').value.trim();
+  if (!q) return msg('productMsg', 'Enter the product name first.');
+
+  const btn = $('searchGoogleImagesBtn');
+  btn.disabled = true;
+  btn.textContent = '🔍 Searching…';
+  $('googleImageSearchStatus').textContent = 'Finding recommendations…';
+
+  try {
+    const res = await window.mmApiFetch(`/search-google-images?q=${encodeURIComponent(q)}&start=0&count=4`);
+    const images = res.images || [];
+    renderGoogleImageResults(images);
+    $('googleImageSearchStatus').textContent = images.length ? `Found ${images.length} image recommendations.` : 'No images found.';
+  } catch (err) {
+    $('googleImageSearchStatus').textContent = 'Search failed: ' + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 Search Image Recommendations';
+  }
+};
+
+// AI Description Generator (Rule-based)
+$('generateDescriptionBtn').onclick = () => {
+  const name = $('productName').value.trim();
+  if (!name) return msg('productMsg', 'Enter the product name first.');
+  const cat = $('productCategory').options[$('productCategory').selectedIndex]?.text || 'Local product';
+  const sub = $('subcategory').value.trim() || 'essentials';
+  const price = $('price').value ? `priced affordably at ${money($('price').value)}` : 'at neighbourhood-friendly pricing';
+
+  const desc = `Discover fresh and authentic ${name}, a premium addition to our ${cat} collection (${sub}). Sourced directly from local verified shops, this high-quality item is available for convenient Cash on Delivery across your neighbourhood. Guaranteed quality, fast local delivery, and pay-at-your-door convenience.`;
+  $('productDescription').value = desc;
+  msg('productMsg', 'Product description generated!', true);
+};
+
+// Modal helpers
+function openModal(contentHtml) {
+  $('modalContent').innerHTML = contentHtml;
+  $('modal').classList.remove('hidden');
+}
+window.closeModal = function () {
+  $('modal').classList.add('hidden');
+  $('modalContent').innerHTML = '';
+};
+$('modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+
+// Run
+init();

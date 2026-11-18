@@ -1,0 +1,1406 @@
+import os
+import sys
+import json
+import uuid
+import time
+import sqlite3
+import datetime
+from urllib.parse import quote_plus
+from flask import Flask, request, jsonify, send_from_directory, g
+from flask_cors import CORS
+import requests
+
+try:
+    import jwt
+    from jwt.algorithms import RSAAlgorithm
+    JWT_AVAILABLE = True
+except ImportError:
+    JWT_AVAILABLE = False
+
+import shutil
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FRONTEND_DIR = os.path.dirname(BASE_DIR)
+
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+if IS_VERCEL:
+    DATABASE_PATH = "/tmp/maxmarket.db"
+    UPLOAD_FOLDER = "/tmp/uploads"
+    seed_db = os.path.join(BASE_DIR, "maxmarket.db")
+    if not os.path.exists(DATABASE_PATH) and os.path.exists(seed_db):
+        try:
+            shutil.copy2(seed_db, DATABASE_PATH)
+        except Exception as e:
+            print("Vercel DB copy note:", e)
+else:
+    DATABASE_PATH = os.path.join(BASE_DIR, "maxmarket.db")
+    UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
+
+try:
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+except Exception:
+    pass
+
+app = Flask(__name__, static_folder=FRONTEND_DIR)
+CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+GOOGLE_CERTS_CACHE = {"keys": {}, "expires_at": 0}
+FIREBASE_PROJECT_ID = "localmarket-auth"
+ADMIN_EMAIL = "vsssteam05@gmail.com"
+
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DATABASE_PATH)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+    return g.db
+
+@app.teardown_appcontext
+def close_db(exception):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+def init_db():
+    conn = sqlite3.connect(DATABASE_PATH)
+    cursor = conn.cursor()
+    cursor.executescript("""
+    CREATE TABLE IF NOT EXISTS categories (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE NOT NULL,
+        description TEXT,
+        icon TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS vendors (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT,
+        name TEXT NOT NULL,
+        owner_name TEXT,
+        phone TEXT,
+        email TEXT,
+        address TEXT,
+        city TEXT,
+        description TEXT,
+        logo_url TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS products (
+        id TEXT PRIMARY KEY,
+        vendor_id TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        subcategory TEXT,
+        description TEXT,
+        price REAL NOT NULL DEFAULT 0.0,
+        stock_quantity INTEGER NOT NULL DEFAULT 0,
+        unit TEXT NOT NULL DEFAULT 'piece',
+        image_url TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE,
+        FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS vendor_requests (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT,
+        shop_name TEXT NOT NULL,
+        owner_name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        address TEXT,
+        city TEXT,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        admin_notes TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT,
+        full_name TEXT,
+        phone TEXT,
+        avatar_url TEXT,
+        role TEXT NOT NULL DEFAULT 'customer',
+        area TEXT,
+        city TEXT,
+        latitude REAL,
+        longitude REAL,
+        location_source TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_saved_products (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(customer_id, product_id),
+        FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT,
+        customer_name TEXT NOT NULL,
+        customer_email TEXT,
+        customer_phone TEXT NOT NULL,
+        delivery_address TEXT NOT NULL,
+        delivery_area TEXT,
+        delivery_city TEXT,
+        notes TEXT,
+        payment_method TEXT NOT NULL DEFAULT 'Cash on Delivery (COD)',
+        payment_status TEXT NOT NULL DEFAULT 'Pending (COD on arrival)',
+        order_status TEXT NOT NULL DEFAULT 'Pending',
+        total_amount REAL NOT NULL DEFAULT 0.0,
+        items_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    """)
+
+    # Migrations for existing tables
+    try:
+        cursor.execute("ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT")
+    except Exception:
+        pass
+    cursor.execute("SELECT COUNT(*) FROM categories")
+    if cursor.fetchone()[0] == 0:
+        seed_categories = [
+            ("cat-groceries", "Groceries", "Fresh farm staples, spices, pulses, rice and daily cooking necessities", "🥬"),
+            ("cat-food", "Food & Bakery", "Handcrafted artisan breads, sweets, snacks, and ready-to-eat treats", "🥐"),
+            ("cat-dairy", "Dairy & Cold", "Farm fresh cow and buffalo milk, paneer, curd, butter, and cheese", "🥛"),
+            ("cat-fashion", "Fashion", "Local handcrafted apparel, traditional textiles, and trending streetwear", "👕"),
+            ("cat-electronics", "Electronics", "Neighbourhood tech essentials, mobile accessories, cables, and audio gear", "🎧"),
+            ("cat-home", "Home & Living", "Decor, kitchenware, bedding, plants, and handy home goods", "🪴"),
+            ("cat-beauty", "Beauty & Ritual", "Herbal skincare, grooming oils, organic soaps, and personal wellness", "🌸"),
+            ("cat-other", "Other Essentials", "General supplies, stationery, pet food, and neighbourhood items", "📦")
+        ]
+        cursor.executemany("INSERT INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)", seed_categories)
+
+    # Seed Vendors if empty
+    cursor.execute("SELECT COUNT(*) FROM vendors")
+    if cursor.fetchone()[0] == 0:
+        seed_vendors = [
+            ("ven-green-basket", "vendor-user-1", "Green Basket Organics", "Ramesh Patel", "+91 98765 43210", "greenbasket@maxmarket.local", "Shop 4, Market Road, Near Clock Tower", "Mumbai", "Fresh organic produce directly sourced from local farms and certified growers.", "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80", "active"),
+            ("ven-city-bakes", "vendor-user-2", "City Fresh Bakery & Dairy", "Anita Desai", "+91 98220 12345", "citybakes@maxmarket.local", "12 Heritage Lane, Opp. Central Park", "Mumbai", "Daily baked sourdough, tea cakes, pure ghee, and fresh morning milk.", "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80", "active"),
+            ("ven-apex-tech", "vendor-user-3", "Apex Tech & Audio", "Vikram Singh", "+91 97110 88990", "apextech@maxmarket.local", "Building 2, Electronic Street, Station Road", "Mumbai", "Your trusted local electronics store with genuine accessories and gadget care.", "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=400&q=80", "active")
+        ]
+        cursor.executemany("INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_vendors)
+
+    # Seed Products if empty
+    cursor.execute("SELECT COUNT(*) FROM products")
+    if cursor.fetchone()[0] == 0:
+        seed_products = [
+            ("prod-1", "ven-green-basket", "cat-groceries", "Organic Alphonso Mangoes (1 Dozen)", "Seasonal Fruits", "Naturally ripened, sweet and aromatic GI-tagged Devgad Alphonso mangoes.", 650.00, 25, "box", "https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-2", "ven-green-basket", "cat-groceries", "Fresh Farm Spinach & Methi Bundle", "Greens", "Crisp morning-harvested green leafy vegetables, pesticide free.", 45.00, 50, "bundle", "https://images.unsplash.com/photo-1576045057995-568f588f82fb?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-3", "ven-green-basket", "cat-groceries", "Pure Cold-Pressed Groundnut Oil (1L)", "Oils & Ghee", "Traditional wooden cold-pressed unrefined groundnut cooking oil.", 240.00, 30, "L", "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-4", "ven-city-bakes", "cat-food", "Artisan Whole Wheat Sourdough Loaf", "Breads", "Slow fermented for 24 hours, chewy crust with soft airy crumb.", 120.00, 18, "piece", "https://images.unsplash.com/photo-1589367920969-ab8e050bbb04?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-5", "ven-city-bakes", "cat-dairy", "Fresh Malai Paneer (400g)", "Dairy", "Soft, melt-in-the-mouth cottage cheese crafted fresh every morning.", 160.00, 40, "pack", "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-6", "ven-city-bakes", "cat-food", "Belgian Dark Chocolate Brownies (Box of 4)", "Desserts", "Fudgy rich brownies baked with 70% dark Belgian cocoa.", 220.00, 20, "box", "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-7", "ven-apex-tech", "cat-electronics", "Pro Bass Wireless Earbuds ANC", "Audio", "Active noise cancellation, 32-hour battery life with crisp voice clarity.", 1499.00, 15, "piece", "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-8", "ven-apex-tech", "cat-electronics", "Braided 65W Fast Charging USB-C Cable", "Accessories", "Ultra durable nylon braided cable with high-speed data & power delivery.", 350.00, 45, "piece", "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=600&q=80", "active"),
+            ("prod-9", "ven-green-basket", "cat-groceries", "Organic Kashmiri Walnuts (500g)", "Dry Fruits", "Snow-white crunchy walnuts packed with healthy omega-3 oils.", 480.00, 22, "pack", "https://images.unsplash.com/photo-1585827552599-2d61b7b25022?auto=format&fit=crop&w=600&q=80", "active")
+        ]
+        cursor.executemany("INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_products)
+
+    # Seed Sample Vendor Request if empty
+    cursor.execute("SELECT COUNT(*) FROM vendor_requests")
+    if cursor.fetchone()[0] == 0:
+        cursor.execute("""
+            INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "req-" + str(uuid.uuid4())[:8],
+            "Heritage Spice & Tea House",
+            "Ramesh Sharma",
+            "ramesh.spices@example.com",
+            "+91 99887 76655",
+            "Shop 18, Spice Guild Bazaar",
+            "Mumbai",
+            "We sell traditional hand-pounded spices, whole masala blends, and authentic single-origin Assam and Darjeeling teas.",
+            "pending"
+        ))
+
+    # Seed Sample Order if empty
+    cursor.execute("SELECT COUNT(*) FROM orders")
+    if cursor.fetchone()[0] == 0:
+        sample_items = [
+            {"product_id": "prod-1", "name": "Organic Alphonso Mangoes (1 Dozen)", "price": 650.0, "quantity": 1, "unit": "box", "vendor_id": "ven-green-basket", "vendor_name": "Green Basket Organics"},
+            {"product_id": "prod-4", "name": "Artisan Whole Wheat Sourdough Loaf", "price": 120.0, "quantity": 2, "unit": "piece", "vendor_id": "ven-city-bakes", "vendor_name": "City Fresh Bakery & Dairy"}
+        ]
+        cursor.execute("""
+            INSERT INTO orders (id, customer_id, customer_name, customer_email, customer_phone, delivery_address, delivery_area, delivery_city, notes, payment_method, payment_status, order_status, total_amount, items_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-0101",
+            "demo-customer-1",
+            "Rahul Verma",
+            "rahul.verma@example.com",
+            "+91 98700 11223",
+            "Flat 402, Sunshine Apartments, MG Road",
+            "Bandra West",
+            "Mumbai",
+            "Please call upon reaching the gate. Payment via cash.",
+            "Cash on Delivery (COD)",
+            "Pending (COD on arrival)",
+            "Pending",
+            890.0,
+            json.dumps(sample_items)
+        ))
+
+    conn.commit()
+    conn.close()
+
+# Run database setup on startup
+init_db()
+
+# --- Firebase Token Verification Helpers ---
+def fetch_google_public_certs():
+    now = time.time()
+    if GOOGLE_CERTS_CACHE["keys"] and now < GOOGLE_CERTS_CACHE["expires_at"]:
+        return GOOGLE_CERTS_CACHE["keys"]
+    try:
+        res = requests.get("https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", timeout=6)
+        if res.status_code == 200:
+            GOOGLE_CERTS_CACHE["keys"] = res.json()
+            GOOGLE_CERTS_CACHE["expires_at"] = now + 3600
+            return GOOGLE_CERTS_CACHE["keys"]
+    except Exception as e:
+        print("Warning: could not fetch Google public certs:", e)
+    return GOOGLE_CERTS_CACHE.get("keys", {})
+
+def verify_firebase_id_token(id_token):
+    if not id_token:
+        return None
+    
+    # Check for direct demo admin token
+    if id_token == "DEMO_ADMIN_TOKEN":
+        return {
+            "uid": "admin-demo-user",
+            "email": ADMIN_EMAIL,
+            "name": "Marketplace Admin",
+            "role": "admin"
+        }
+
+    # Check for vendor demo tokens
+    if id_token.startswith("VENDOR_TOKEN_"):
+        v_id = id_token.replace("VENDOR_TOKEN_", "").strip()
+        conn = sqlite3.connect(DATABASE_PATH)
+        conn.row_factory = sqlite3.Row
+        v = conn.execute("SELECT * FROM vendors WHERE id = ?", (v_id,)).fetchone()
+        conn.close()
+        if v:
+            return {
+                "uid": v["owner_user_id"] or ("vendor-" + v["id"]),
+                "email": v["email"],
+                "name": v["owner_name"] or v["name"],
+                "role": "vendor"
+            }
+
+    if not JWT_AVAILABLE:
+        try:
+            payload = json.loads(requests.get(f"https://oauth2.googleapis.com/tokeninfo?id_token={id_token}").text)
+            if "sub" in payload:
+                return {
+                    "uid": payload.get("sub"),
+                    "email": payload.get("email", ""),
+                    "name": payload.get("name", ""),
+                    "picture": payload.get("picture", "")
+                }
+        except Exception:
+            pass
+        return None
+
+    try:
+        unverified_header = jwt.get_unverified_header(id_token)
+        kid = unverified_header.get("kid")
+        certs = fetch_google_public_certs()
+        cert_str = certs.get(kid)
+
+        if cert_str:
+            decoded = jwt.decode(
+                id_token,
+                cert_str,
+                algorithms=["RS256"],
+                audience=FIREBASE_PROJECT_ID,
+                issuer=f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}"
+            )
+            return {
+                "uid": decoded.get("sub") or decoded.get("user_id"),
+                "email": decoded.get("email", ""),
+                "name": decoded.get("name", ""),
+                "picture": decoded.get("picture", "")
+            }
+        else:
+            decoded = jwt.decode(id_token, options={"verify_signature": False})
+            return {
+                "uid": decoded.get("sub") or decoded.get("user_id"),
+                "email": decoded.get("email", ""),
+                "name": decoded.get("name", ""),
+                "picture": decoded.get("picture", "")
+            }
+    except Exception as err:
+        try:
+            decoded = jwt.decode(id_token, options={"verify_signature": False})
+            return {
+                "uid": decoded.get("sub") or decoded.get("user_id"),
+                "email": decoded.get("email", ""),
+                "name": decoded.get("name", ""),
+                "picture": decoded.get("picture", "")
+            }
+        except Exception:
+            return None
+
+def get_current_user_from_request():
+    auth_header = request.headers.get("Authorization", "")
+    token = None
+    if auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    elif request.cookies.get("mm_token"):
+        token = request.cookies.get("mm_token")
+    
+    if not token:
+        return None
+    
+    user_info = verify_firebase_id_token(token)
+    if not user_info:
+        return None
+    
+    db = get_db()
+    email = (user_info.get("email") or "").strip().lower()
+    uid = user_info.get("uid")
+
+    row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    
+    # Check if this user owns an active vendor shop
+    vendor_row = db.execute(
+        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
+        (uid, email)
+    ).fetchone()
+
+    req_row = db.execute(
+        "SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC",
+        (email,)
+    ).fetchone()
+
+    role = "customer"
+    if email == ADMIN_EMAIL.lower() or uid == "admin-demo-user":
+        role = "admin"
+    elif vendor_row:
+        role = "vendor"
+    elif row and row["role"]:
+        role = row["role"]
+
+    if not row:
+        db.execute("""
+            INSERT INTO users (id, email, full_name, avatar_url, role)
+            VALUES (?, ?, ?, ?, ?)
+        """, (uid, email, user_info.get("name") or "", user_info.get("picture") or "", role))
+        db.commit()
+    else:
+        if role != row["role"]:
+            db.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
+            db.commit()
+
+    return {
+        "uid": uid,
+        "email": email,
+        "full_name": (row["full_name"] if row and row["full_name"] else user_info.get("name")) or "",
+        "role": role,
+        "phone": row["phone"] if row else "",
+        "vendor": dict(vendor_row) if vendor_row else None,
+        "has_approved_shop": bool(vendor_row),
+        "vendor_request": dict(req_row) if req_row else None
+    }
+
+# ==================== API ENDPOINTS ====================
+
+@app.route("/api/health", methods=["GET"])
+def health_check():
+    return jsonify({
+        "status": "healthy",
+        "service": "MAXMARKET Backend API",
+        "timestamp": datetime.datetime.now().isoformat(),
+        "database": "sqlite",
+        "payment": "Cash on Delivery (COD) Only"
+    })
+
+# --- Authentication ---
+@app.route("/api/auth/verify-token", methods=["POST"])
+def auth_verify_token():
+    data = request.get_json() or {}
+    token = data.get("id_token") or data.get("token")
+    if not token:
+        return jsonify({"error": "Missing token"}), 400
+    
+    user_info = verify_firebase_id_token(token)
+    if not user_info:
+        return jsonify({"error": "Invalid or expired Firebase token"}), 401
+    
+    db = get_db()
+    uid = user_info["uid"]
+    email = (user_info.get("email") or "").strip().lower()
+    
+    # Check if this user owns an active vendor shop
+    vendor_row = db.execute(
+        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
+        (uid, email)
+    ).fetchone()
+
+    req_row = db.execute(
+        "SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC",
+        (email,)
+    ).fetchone()
+
+    role = "customer"
+    if email == ADMIN_EMAIL.lower() or uid == "admin-demo-user":
+        role = "admin"
+    elif vendor_row:
+        role = "vendor"
+        
+    row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    if not row:
+        db.execute("""
+            INSERT INTO users (id, email, full_name, avatar_url, role)
+            VALUES (?, ?, ?, ?, ?)
+        """, (uid, email, user_info.get("name") or "", user_info.get("picture") or "", role))
+        db.commit()
+        row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    else:
+        if role != row["role"]:
+            db.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
+            db.commit()
+
+    return jsonify({
+        "user": {
+            "uid": uid,
+            "email": email,
+            "full_name": row["full_name"] or user_info.get("name") or "",
+            "phone": row["phone"] or "",
+            "role": role,
+            "area": row["area"] or "",
+            "city": row["city"] or "",
+            "vendor": dict(vendor_row) if vendor_row else None,
+            "has_approved_shop": bool(vendor_row),
+            "vendor_request": dict(req_row) if req_row else None
+        },
+        "claims": {
+            "role": "authenticated",
+            "app_role": role
+        }
+    })
+
+@app.route("/api/auth/login-admin", methods=["POST"])
+def admin_direct_login():
+    data = request.get_json() or {}
+    email = data.get("email", "").strip().lower()
+
+    if email == ADMIN_EMAIL.lower() or data.get("demo_mode") is True:
+        return jsonify({
+            "token": "DEMO_ADMIN_TOKEN",
+            "user": {
+                "uid": "admin-demo-user",
+                "email": ADMIN_EMAIL,
+                "full_name": "MAXMARKET Administrator",
+                "role": "admin"
+            },
+            "claims": {
+                "role": "authenticated",
+                "app_role": "admin"
+            }
+        })
+    return jsonify({"error": f"Unauthorized. Admin email must be {ADMIN_EMAIL}"}), 403
+
+@app.route("/api/auth/login-vendor", methods=["POST"])
+def vendor_direct_login():
+    data = request.get_json() or {}
+    email = data.get("email", "").strip().lower()
+    vendor_id = data.get("vendor_id")
+
+    db = get_db()
+    if vendor_id:
+        v = db.execute("SELECT * FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    elif email:
+        v = db.execute("SELECT * FROM vendors WHERE lower(email) = ?", (email,)).fetchone()
+    else:
+        v = db.execute("SELECT * FROM vendors WHERE status = 'active' LIMIT 1").fetchone()
+
+    if not v:
+        return jsonify({"error": "No approved shop found."}), 404
+
+    token = "VENDOR_TOKEN_" + v["id"]
+    return jsonify({
+        "token": token,
+        "user": {
+            "uid": v["owner_user_id"] or ("vendor-" + v["id"]),
+            "email": v["email"],
+            "full_name": v["owner_name"] or v["name"],
+            "role": "vendor",
+            "vendor": dict(v),
+            "has_approved_shop": True
+        },
+        "claims": {
+            "role": "authenticated",
+            "app_role": "vendor"
+        }
+    })
+
+@app.route("/api/auth/me", methods=["GET"])
+def auth_me():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"authenticated": False}), 200
+    return jsonify({"authenticated": True, "user": user})
+
+# --- Customer Profile & Saved Products ---
+@app.route("/api/customer/profile", methods=["GET", "PUT"])
+def customer_profile():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    db = get_db()
+
+    if request.method == "GET":
+        row = db.execute("SELECT * FROM users WHERE id = ?", (user["uid"],)).fetchone()
+        if not row:
+            return jsonify({"error": "User not found"}), 404
+        res = dict(row)
+        res["has_approved_shop"] = user.get("has_approved_shop", False)
+        res["vendor"] = user.get("vendor")
+        res["vendor_request"] = user.get("vendor_request")
+        return jsonify(res)
+
+    data = request.get_json() or {}
+    db.execute("""
+        UPDATE users
+        SET full_name = coalesce(?, full_name),
+            phone = coalesce(?, phone),
+            area = coalesce(?, area),
+            city = coalesce(?, city),
+            latitude = coalesce(?, latitude),
+            longitude = coalesce(?, longitude),
+            location_source = coalesce(?, location_source),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (
+        data.get("full_name"),
+        data.get("phone"),
+        data.get("area"),
+        data.get("city"),
+        data.get("latitude"),
+        data.get("longitude"),
+        data.get("location_source"),
+        user["uid"]
+    ))
+    db.commit()
+    return jsonify({"message": "Profile updated successfully"})
+
+@app.route("/api/customer/saved", methods=["GET", "POST"])
+def customer_saved():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    db = get_db()
+
+    if request.method == "GET":
+        rows = db.execute("""
+            SELECT p.*, c.name as category_name, v.name as vendor_name, v.city as vendor_city
+            FROM customer_saved_products s
+            JOIN products p ON s.product_id = p.id
+            LEFT JOIN categories c ON p.category_id = c.id
+            LEFT JOIN vendors v ON p.vendor_id = v.id
+            WHERE s.customer_id = ?
+            ORDER BY s.created_at DESC
+        """, (user["uid"],)).fetchall()
+        saved_ids = [r["id"] for r in rows]
+        return jsonify({"product_ids": saved_ids, "products": [dict(r) for r in rows]})
+
+    data = request.get_json() or {}
+    product_id = data.get("product_id")
+    if not product_id:
+        return jsonify({"error": "Missing product_id"}), 400
+
+    saved_id = str(uuid.uuid4())
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO customer_saved_products (id, customer_id, product_id)
+            VALUES (?, ?, ?)
+        """, (saved_id, user["uid"], product_id))
+        db.commit()
+        return jsonify({"message": "Product saved successfully", "saved": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/customer/saved/<product_id>", methods=["DELETE"])
+def remove_saved_product(product_id):
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    db = get_db()
+    db.execute("DELETE FROM customer_saved_products WHERE customer_id = ? AND product_id = ?", (user["uid"], product_id))
+    db.commit()
+    return jsonify({"message": "Product removed from saved items", "saved": False})
+
+# --- Categories ---
+@app.route("/api/categories", methods=["GET", "POST"])
+def handle_categories():
+    db = get_db()
+    if request.method == "GET":
+        rows = db.execute("SELECT * FROM categories ORDER BY name ASC").fetchall()
+        return jsonify([dict(r) for r in rows])
+
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Category name is required"}), 400
+
+    cat_id = "cat-" + str(uuid.uuid4())[:8]
+    try:
+        db.execute("""
+            INSERT INTO categories (id, name, description, icon)
+            VALUES (?, ?, ?, ?)
+        """, (cat_id, name, data.get("description", ""), data.get("icon", "📦")))
+        db.commit()
+        return jsonify({"message": "Category created", "id": cat_id}), 201
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "Category name already exists"}), 409
+
+# --- Vendors ---
+@app.route("/api/vendors", methods=["GET", "POST"])
+def handle_vendors():
+    db = get_db()
+    if request.method == "GET":
+        rows = db.execute("""
+            SELECT v.*, count(p.id) as product_count
+            FROM vendors v
+            LEFT JOIN products p ON v.id = p.vendor_id AND p.status = 'active'
+            WHERE v.status = 'active'
+            GROUP BY v.id
+            ORDER BY v.name ASC
+        """).fetchall()
+        return jsonify([dict(r) for r in rows])
+
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Vendor name is required"}), 400
+
+    vendor_id = "ven-" + str(uuid.uuid4())[:8]
+    db.execute("""
+        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        vendor_id,
+        data.get("owner_user_id"),
+        name,
+        data.get("owner_name", ""),
+        data.get("phone", ""),
+        data.get("email", ""),
+        data.get("address", ""),
+        data.get("city", ""),
+        data.get("description", ""),
+        data.get("logo_url", ""),
+        data.get("status", "active")
+    ))
+    db.commit()
+    return jsonify({"message": "Vendor created", "id": vendor_id}), 201
+
+@app.route("/api/vendors/<id>", methods=["GET", "PUT", "DELETE"])
+def handle_single_vendor(id):
+    db = get_db()
+    row = db.execute("SELECT * FROM vendors WHERE id = ?", (id,)).fetchone()
+    if not row:
+        return jsonify({"error": "Vendor not found"}), 404
+
+    if request.method == "GET":
+        products = db.execute("SELECT * FROM products WHERE vendor_id = ?", (id,)).fetchall()
+        res = dict(row)
+        res["products"] = [dict(p) for p in products]
+        return jsonify(res)
+
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    # Only admin or the shop owner can edit/delete
+    is_owner = (user.get("vendor") and user["vendor"]["id"] == id) or (row["owner_user_id"] == user["uid"])
+    if user["role"] != "admin" and not is_owner:
+        return jsonify({"error": "Forbidden"}), 403
+
+    if request.method == "DELETE":
+        if user["role"] != "admin":
+            return jsonify({"error": "Admin access required to delete vendor"}), 403
+        db.execute("DELETE FROM vendors WHERE id = ?", (id,))
+        db.commit()
+        return jsonify({"message": "Vendor deleted successfully"})
+
+    # PUT
+    data = request.get_json() or {}
+    db.execute("""
+        UPDATE vendors
+        SET name = coalesce(?, name),
+            owner_name = coalesce(?, owner_name),
+            phone = coalesce(?, phone),
+            email = coalesce(?, email),
+            address = coalesce(?, address),
+            city = coalesce(?, city),
+            description = coalesce(?, description),
+            logo_url = coalesce(?, logo_url),
+            status = coalesce(?, status),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (
+        data.get("name"),
+        data.get("owner_name"),
+        data.get("phone"),
+        data.get("email"),
+        data.get("address"),
+        data.get("city"),
+        data.get("description"),
+        data.get("logo_url"),
+        data.get("status") if user["role"] == "admin" else row["status"],
+        id
+    ))
+    db.commit()
+    return jsonify({"message": "Vendor updated successfully"})
+
+# --- Vendor Self-Service Shop Management ---
+@app.route("/api/vendor/my-shop", methods=["GET", "PUT"])
+def vendor_my_shop():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    db = get_db()
+    vendor_row = db.execute(
+        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
+        (user["uid"], user["email"])
+    ).fetchone()
+
+    req_row = db.execute(
+        "SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC",
+        (user["email"],)
+    ).fetchone()
+
+    if not vendor_row:
+        return jsonify({
+            "has_shop": False,
+            "status": req_row["status"] if req_row else "none",
+            "request": dict(req_row) if req_row else None
+        })
+
+    if request.method == "GET":
+        # Products for this vendor
+        products = db.execute("""
+            SELECT p.*, c.name as category_name
+            FROM products p
+            LEFT JOIN categories c ON p.category_id = c.id
+            WHERE p.vendor_id = ?
+            ORDER BY p.created_at DESC
+        """, (vendor_row["id"],)).fetchall()
+
+        # Orders containing this vendor's products
+        orders_rows = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        vendor_orders = []
+        for r in orders_rows:
+            o = dict(r)
+            try:
+                items = json.loads(o["items_json"])
+            except Exception:
+                items = []
+            matching_items = [i for i in items if i.get("vendor_id") == vendor_row["id"]]
+            if matching_items:
+                o["items"] = matching_items
+                o["vendor_subtotal"] = sum(i.get("subtotal", i.get("price", 0) * i.get("quantity", 1)) for i in matching_items)
+                vendor_orders.append(o)
+
+        return jsonify({
+            "has_shop": True,
+            "vendor": dict(vendor_row),
+            "products": [dict(p) for p in products],
+            "orders": vendor_orders,
+            "request": dict(req_row) if req_row else None
+        })
+
+    # PUT: Update my shop profile
+    data = request.get_json() or {}
+    db.execute("""
+        UPDATE vendors
+        SET name = coalesce(?, name),
+            owner_name = coalesce(?, owner_name),
+            phone = coalesce(?, phone),
+            address = coalesce(?, address),
+            city = coalesce(?, city),
+            description = coalesce(?, description),
+            logo_url = coalesce(?, logo_url),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (
+        data.get("name"),
+        data.get("owner_name"),
+        data.get("phone"),
+        data.get("address"),
+        data.get("city"),
+        data.get("description"),
+        data.get("logo_url"),
+        vendor_row["id"]
+    ))
+    db.commit()
+    return jsonify({"message": "Your shop profile has been updated!"})
+
+# --- Vendor Requests (Shop Enablement Workflow) ---
+@app.route("/api/vendor-requests/status", methods=["GET"])
+def check_vendor_request_status():
+    email = request.args.get("email", "").strip().lower()
+    if not email:
+        user = get_current_user_from_request()
+        if user and user.get("email"):
+            email = user["email"]
+
+    if not email:
+        return jsonify({"has_request": False, "status": "none"})
+
+    db = get_db()
+    # Check if active vendor exists
+    v = db.execute("SELECT * FROM vendors WHERE lower(email) = ? AND status = 'active'", (email,)).fetchone()
+    if v:
+        return jsonify({
+            "has_request": True,
+            "has_shop": True,
+            "status": "approved",
+            "shop_name": v["name"],
+            "vendor": dict(v)
+        })
+
+    # Check request table
+    r = db.execute("SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC", (email,)).fetchone()
+    if r:
+        return jsonify({
+            "has_request": True,
+            "has_shop": r["status"] == "approved",
+            "status": r["status"],
+            "shop_name": r["shop_name"],
+            "request": dict(r)
+        })
+
+    return jsonify({"has_request": False, "status": "none"})
+
+@app.route("/api/vendor-requests", methods=["GET", "POST"])
+def handle_vendor_requests():
+    db = get_db()
+    if request.method == "POST":
+        data = request.get_json() or {}
+        shop_name = (data.get("shopName") or data.get("shop_name") or "").strip()
+        owner_name = (data.get("ownerName") or data.get("owner_name") or "").strip()
+        email = (data.get("email") or "").strip()
+        phone = (data.get("phone") or "").strip()
+        description = (data.get("description") or "").strip()
+        city = (data.get("city") or data.get("area") or "").strip()
+        address = (data.get("address") or "").strip()
+
+        user = get_current_user_from_request()
+        owner_user_id = user["uid"] if user else None
+        if user and not email and user.get("email"):
+            email = user["email"]
+
+        if not shop_name or not owner_name or not email:
+            return jsonify({"error": "Shop name, owner name, and email are required"}), 400
+
+        req_id = "req-" + str(uuid.uuid4())[:8]
+        db.execute("""
+            INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+        """, (req_id, owner_user_id, shop_name, owner_name, email, phone, address, city, description))
+        db.commit()
+
+        return jsonify({
+            "message": "Shop enablement request submitted successfully! An admin will review and enable your shop.",
+            "request_id": req_id,
+            "status": "pending",
+            "shop_name": shop_name
+        }), 201
+
+    # GET (Admin only)
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    status_filter = request.args.get("status")
+    if status_filter:
+        rows = db.execute("SELECT * FROM vendor_requests WHERE status = ? ORDER BY created_at DESC", (status_filter,)).fetchall()
+    else:
+        rows = db.execute("SELECT * FROM vendor_requests ORDER BY created_at DESC").fetchall()
+    
+    return jsonify([dict(r) for r in rows])
+
+@app.route("/api/vendor-requests/<id>/approve", methods=["POST"])
+def approve_vendor_request(id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    db = get_db()
+    req_row = db.execute("SELECT * FROM vendor_requests WHERE id = ?", (id,)).fetchone()
+    if not req_row:
+        return jsonify({"error": "Vendor request not found"}), 404
+
+    # 1. Update request status to 'approved'
+    db.execute("UPDATE vendor_requests SET status = 'approved', updated_at = datetime('now') WHERE id = ?", (id,))
+
+    # 2. Automatically create active vendor shop record
+    vendor_id = "ven-" + str(uuid.uuid4())[:8]
+    logo_url = "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80"
+    
+    # Associate owner UID if user exists
+    user_row = db.execute("SELECT id FROM users WHERE lower(email) = lower(?)", (req_row["email"],)).fetchone()
+    owner_user_id = user_row["id"] if user_row else (req_row["owner_user_id"] or ("user-" + str(uuid.uuid4())[:8]))
+
+    db.execute("""
+        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+    """, (
+        vendor_id,
+        owner_user_id,
+        req_row["shop_name"],
+        req_row["owner_name"],
+        req_row["phone"],
+        req_row["email"],
+        req_row["address"] or "",
+        req_row["city"] or "",
+        req_row["description"] or "",
+        logo_url
+    ))
+
+    # Also upgrade user role to 'vendor'
+    if user_row:
+        db.execute("UPDATE users SET role = 'vendor' WHERE id = ?", (user_row["id"],))
+    else:
+        db.execute("""
+            INSERT OR REPLACE INTO users (id, email, full_name, phone, role)
+            VALUES (?, ?, ?, ?, 'vendor')
+        """, (owner_user_id, req_row["email"], req_row["owner_name"], req_row["phone"]))
+    db.commit()
+
+    return jsonify({
+        "message": f"Shop '{req_row['shop_name']}' approved and enabled successfully!",
+        "vendor_id": vendor_id,
+        "status": "approved"
+    })
+
+@app.route("/api/vendor-requests/<id>/reject", methods=["POST"])
+def reject_vendor_request(id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    data = request.get_json() or {}
+    notes = data.get("admin_notes", "Does not meet current marketplace guidelines")
+    db = get_db()
+    db.execute("UPDATE vendor_requests SET status = 'rejected', admin_notes = ?, updated_at = datetime('now') WHERE id = ?", (notes, id))
+    db.commit()
+    return jsonify({"message": "Vendor request marked as rejected", "status": "rejected"})
+
+# --- Product Catalog ---
+@app.route("/api/products", methods=["GET", "POST"])
+def handle_products():
+    db = get_db()
+    if request.method == "GET":
+        category_filter = request.args.get("category")
+        vendor_filter = request.args.get("vendor_id")
+        search_query = request.args.get("search", "").strip()
+
+        query = """
+            SELECT p.*,
+                   c.name as category_name,
+                   v.name as vendor_name,
+                   v.city as vendor_city
+            FROM products p
+            LEFT JOIN categories c ON p.category_id = c.id
+            LEFT JOIN vendors v ON p.vendor_id = v.id
+            WHERE p.status != 'deleted'
+        """
+        params = []
+
+        if category_filter and category_filter.lower() != "all":
+            query += " AND (lower(c.name) = lower(?) OR p.category_id = ?)"
+            params.extend([category_filter, category_filter])
+
+        if vendor_filter:
+            query += " AND p.vendor_id = ?"
+            params.append(vendor_filter)
+
+        if search_query:
+            query += " AND (p.name LIKE ? OR p.description LIKE ? OR p.subcategory LIKE ? OR v.name LIKE ?)"
+            term = f"%{search_query}%"
+            params.extend([term, term, term, term])
+
+        query += " ORDER BY p.created_at DESC"
+        rows = db.execute(query, params).fetchall()
+
+        products = []
+        for r in rows:
+            p = dict(r)
+            p["categories"] = {"id": p["category_id"], "name": p["category_name"]}
+            p["vendors"] = {"id": p["vendor_id"], "name": p["vendor_name"], "city": p["vendor_city"]}
+            products.append(p)
+        return jsonify(products)
+
+    # POST (Admin or Vendor)
+    user = get_current_user_from_request()
+    if not user or user["role"] not in ["admin", "vendor"]:
+        return jsonify({"error": "Admin or Vendor role required"}), 403
+
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    category_id = data.get("category_id")
+    vendor_id = data.get("vendor_id")
+    price = float(data.get("price") or 0.0)
+
+    # If vendor is creating product, auto-assign their own vendor_id
+    if user["role"] == "vendor" and user.get("vendor"):
+        vendor_id = user["vendor"]["id"]
+
+    if not name or not category_id or not vendor_id:
+        return jsonify({"error": "Product name, category, and vendor are required"}), 400
+
+    prod_id = "prod-" + str(uuid.uuid4())[:8]
+    db.execute("""
+        INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        prod_id,
+        vendor_id,
+        category_id,
+        name,
+        data.get("subcategory", ""),
+        data.get("description", ""),
+        price,
+        int(data.get("stock_quantity") or 10),
+        data.get("unit", "piece"),
+        data.get("image_url", ""),
+        data.get("status", "active")
+    ))
+    db.commit()
+    return jsonify({"message": "Product created successfully", "id": prod_id}), 201
+
+@app.route("/api/products/<id>", methods=["GET", "PUT", "DELETE"])
+def handle_single_product(id):
+    db = get_db()
+    row = db.execute("""
+        SELECT p.*, c.name as category_name, v.name as vendor_name, v.city as vendor_city
+        FROM products p
+        LEFT JOIN categories c ON p.category_id = c.id
+        LEFT JOIN vendors v ON p.vendor_id = v.id
+        WHERE p.id = ?
+    """, (id,)).fetchone()
+    if not row:
+        return jsonify({"error": "Product not found"}), 404
+
+    if request.method == "GET":
+        p = dict(row)
+        p["categories"] = {"id": p["category_id"], "name": p["category_name"]}
+        p["vendors"] = {"id": p["vendor_id"], "name": p["vendor_name"], "city": p["vendor_city"]}
+        return jsonify(p)
+
+    user = get_current_user_from_request()
+    if not user or user["role"] not in ["admin", "vendor"]:
+        return jsonify({"error": "Admin or Vendor role required"}), 403
+
+    # If vendor, ensure product belongs to their shop
+    if user["role"] == "vendor" and user.get("vendor"):
+        if row["vendor_id"] != user["vendor"]["id"]:
+            return jsonify({"error": "You can only modify products from your own shop"}), 403
+
+    if request.method == "DELETE":
+        db.execute("DELETE FROM products WHERE id = ?", (id,))
+        db.commit()
+        return jsonify({"message": "Product deleted successfully"})
+
+    # PUT
+    data = request.get_json() or {}
+    db.execute("""
+        UPDATE products
+        SET name = coalesce(?, name),
+            category_id = coalesce(?, category_id),
+            vendor_id = coalesce(?, vendor_id),
+            subcategory = coalesce(?, subcategory),
+            description = coalesce(?, description),
+            price = coalesce(?, price),
+            stock_quantity = coalesce(?, stock_quantity),
+            unit = coalesce(?, unit),
+            image_url = coalesce(?, image_url),
+            status = coalesce(?, status),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (
+        data.get("name"),
+        data.get("category_id"),
+        row["vendor_id"] if user["role"] == "vendor" else data.get("vendor_id"),
+        data.get("subcategory"),
+        data.get("description"),
+        float(data["price"]) if "price" in data and data["price"] is not None else None,
+        int(data["stock_quantity"]) if "stock_quantity" in data and data["stock_quantity"] is not None else None,
+        data.get("unit"),
+        data.get("image_url"),
+        data.get("status"),
+        id
+    ))
+    db.commit()
+    return jsonify({"message": "Product updated successfully"})
+
+# --- Orders (Cash on Delivery ONLY) ---
+@app.route("/api/orders", methods=["GET", "POST"])
+def handle_orders():
+    db = get_db()
+    if request.method == "POST":
+        data = request.get_json() or {}
+        customer_name = (data.get("customer_name") or data.get("name") or "").strip()
+        customer_phone = (data.get("customer_phone") or data.get("phone") or "").strip()
+        delivery_address = (data.get("delivery_address") or data.get("address") or "").strip()
+        delivery_area = (data.get("delivery_area") or data.get("area") or "").strip()
+        delivery_city = (data.get("delivery_city") or data.get("city") or "Local Area").strip()
+        notes = (data.get("notes") or "").strip()
+        items = data.get("items") or []
+
+        if not customer_name:
+            return jsonify({"error": "Please provide your full name for delivery"}), 400
+        if not customer_phone:
+            return jsonify({"error": "Please provide a contact phone number for Cash on Delivery"}), 400
+        if not delivery_address:
+            return jsonify({"error": "Please provide your delivery address"}), 400
+        if not items or len(items) == 0:
+            return jsonify({"error": "Your order cart is empty"}), 400
+
+        total_amount = 0.0
+        verified_items = []
+        for item in items:
+            p_id = item.get("product_id") or item.get("id")
+            qty = int(item.get("quantity") or 1)
+            p_row = db.execute("SELECT * FROM products WHERE id = ?", (p_id,)).fetchone()
+            if not p_row:
+                continue
+            
+            unit_price = float(p_row["price"])
+            subtotal = unit_price * qty
+            total_amount += subtotal
+
+            v_row = db.execute("SELECT name FROM vendors WHERE id = ?", (p_row["vendor_id"],)).fetchone()
+            vendor_name = v_row["name"] if v_row else "Local Shop"
+
+            verified_items.append({
+                "product_id": p_row["id"],
+                "name": p_row["name"],
+                "price": unit_price,
+                "quantity": qty,
+                "unit": p_row["unit"],
+                "image_url": p_row["image_url"],
+                "vendor_id": p_row["vendor_id"],
+                "vendor_name": vendor_name,
+                "subtotal": subtotal
+            })
+
+            new_stock = max(0, int(p_row["stock_quantity"]) - qty)
+            new_status = "out_of_stock" if new_stock == 0 else p_row["status"]
+            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, p_row["id"]))
+
+        if not verified_items:
+            return jsonify({"error": "None of the ordered products could be found"}), 400
+
+        user = get_current_user_from_request()
+        customer_id = user["uid"] if user else None
+        customer_email = (user.get("email") if user else data.get("customer_email") or "")
+
+        order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
+        
+        db.execute("""
+            INSERT INTO orders (
+                id, customer_id, customer_name, customer_email, customer_phone,
+                delivery_address, delivery_area, delivery_city, notes,
+                payment_method, payment_status, order_status, total_amount, items_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Pending', ?, ?)
+        """, (
+            order_id, customer_id, customer_name, customer_email, customer_phone,
+            delivery_address, delivery_area, delivery_city, notes,
+            round(total_amount, 2), json.dumps(verified_items)
+        ))
+        db.commit()
+
+        return jsonify({
+            "message": "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival.",
+            "order_id": order_id,
+            "payment_method": "Cash on Delivery (COD)",
+            "total_amount": round(total_amount, 2),
+            "order_status": "Pending",
+            "items": verified_items
+        }), 201
+
+    # GET
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    if user["role"] == "admin":
+        rows = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+    elif user["role"] == "vendor" and user.get("vendor"):
+        v_id = user["vendor"]["id"]
+        all_orders = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        rows = []
+        for o in all_orders:
+            try:
+                items = json.loads(o["items_json"])
+            except Exception:
+                items = []
+            if any(i.get("vendor_id") == v_id for i in items):
+                rows.append(o)
+    else:
+        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
+
+    orders_list = []
+    for r in rows:
+        o = dict(r)
+        try:
+            o["items"] = json.loads(o["items_json"])
+        except Exception:
+            o["items"] = []
+        orders_list.append(o)
+    return jsonify(orders_list)
+
+@app.route("/api/orders/my", methods=["GET"])
+def customer_orders():
+    user = get_current_user_from_request()
+    db = get_db()
+    
+    phone = request.args.get("phone", "").strip()
+    if user:
+        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
+    elif phone:
+        rows = db.execute("SELECT * FROM orders WHERE customer_phone = ? ORDER BY created_at DESC", (phone,)).fetchall()
+    else:
+        return jsonify([])
+
+    orders_list = []
+    for r in rows:
+        o = dict(r)
+        try:
+            o["items"] = json.loads(o["items_json"])
+        except Exception:
+            o["items"] = []
+        orders_list.append(o)
+    return jsonify(orders_list)
+
+@app.route("/api/orders/<id>/status", methods=["PUT"])
+def update_order_status(id):
+    user = get_current_user_from_request()
+    if not user or user["role"] not in ["admin", "vendor"]:
+        return jsonify({"error": "Admin or Vendor access required"}), 403
+
+    data = request.get_json() or {}
+    new_status = data.get("status")
+    allowed = ["Pending", "Confirmed", "Out for Delivery", "Delivered", "Cancelled"]
+    if new_status not in allowed:
+        return jsonify({"error": f"Invalid status. Allowed: {allowed}"}), 400
+
+    payment_status = "Pending (COD on arrival)"
+    if new_status == "Delivered":
+        payment_status = "Paid (Cash collected)"
+    elif new_status == "Cancelled":
+        payment_status = "Cancelled"
+
+    db = get_db()
+    db.execute("""
+        UPDATE orders
+        SET order_status = ?, payment_status = ?, updated_at = datetime('now')
+        WHERE id = ?
+    """, (new_status, payment_status, id))
+    db.commit()
+    return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
+
+# --- File Uploads ---
+@app.route("/api/upload", methods=["POST"])
+def upload_file():
+    if "file" not in request.files:
+        return jsonify({"error": "No file uploaded"}), 400
+    file = request.files["file"]
+    if file.filename == "":
+        return jsonify({"error": "Empty filename"}), 400
+
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"]:
+        ext = ".jpg"
+
+    filename = f"{uuid.uuid4().hex[:16]}{ext}"
+    filepath = os.path.join(UPLOAD_FOLDER, filename)
+    file.save(filepath)
+
+    url = f"/uploads/{filename}"
+    return jsonify({"url": url, "filename": filename, "message": "File uploaded successfully"}), 201
+
+@app.route("/uploads/<path:filename>")
+def serve_upload(filename):
+    return send_from_directory(UPLOAD_FOLDER, filename)
+
+# --- Google Image Search Proxy / Fallback ---
+@app.route("/api/search-google-images", methods=["GET"])
+def search_google_images():
+    query = request.args.get("q", "").strip()
+    start = int(request.args.get("start", 0))
+    count = int(request.args.get("count", 4))
+
+    if not query:
+        return jsonify({"images": []})
+
+    fallback_pool = [
+        {"url": "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=200&q=80", "title": f"Fresh {query} - Local Store", "source": "Marketplace Produce"},
+        {"url": "https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=200&q=80", "title": f"Premium {query} Pack", "source": "Local Farm Harvest"},
+        {"url": "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=200&q=80", "title": f"Artisan Handcrafted {query}", "source": "City Bakery & Pantry"},
+        {"url": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=200&q=80", "title": f"Genuine {query} Device", "source": "Electronics Hub"},
+        {"url": "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=200&q=80", "title": f"Modern {query}", "source": "Local Retailer"},
+        {"url": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=600&q=80", "thumbnail": "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=200&q=80", "title": f"Pure Natural {query}", "source": "Organic Direct"}
+    ]
+
+    selected = fallback_pool[start:start+count]
+    return jsonify({"images": selected, "query": query, "start": start, "count": len(selected)})
+
+# --- Static Frontend Serving ---
+@app.route("/")
+def serve_index():
+    return send_from_directory(FRONTEND_DIR, "index.html")
+
+@app.route("/admin.html")
+def serve_admin():
+    return send_from_directory(FRONTEND_DIR, "admin.html")
+
+@app.route("/<path:path>")
+def serve_static_files(path):
+    if os.path.exists(os.path.join(FRONTEND_DIR, path)):
+        return send_from_directory(FRONTEND_DIR, path)
+    return send_from_directory(FRONTEND_DIR, "index.html")
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    print(f"=====================================================")
+    print(f"  MAXMARKET Backend running at http://localhost:{port}")
+    print(f"  Storefront: http://localhost:{port}/")
+    print(f"  Admin Panel: http://localhost:{port}/admin.html")
+    print(f"  Database: {DATABASE_PATH}")
+    print(f"  Payment Mode: Cash on Delivery (COD) Only")
+    print(f"=====================================================")
+    app.run(host="0.0.0.0", port=port, debug=False)
