@@ -32,6 +32,17 @@ if IS_VERCEL:
             shutil.copy2(seed_db, DATABASE_PATH)
         except Exception as e:
             print("Vercel DB copy note:", e)
+    seed_uploads = os.path.join(BASE_DIR, "uploads")
+    if os.path.exists(seed_uploads):
+        try:
+            os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+            for uf in os.listdir(seed_uploads):
+                sfp = os.path.join(seed_uploads, uf)
+                dfp = os.path.join(UPLOAD_FOLDER, uf)
+                if os.path.isfile(sfp) and not os.path.exists(dfp):
+                    shutil.copy2(sfp, dfp)
+        except Exception as e:
+            print("Vercel uploads copy note:", e)
 else:
     DATABASE_PATH = os.path.join(BASE_DIR, "maxmarket.db")
     UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
