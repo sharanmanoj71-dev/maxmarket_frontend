@@ -3,6 +3,7 @@ import sys
 import json
 import uuid
 import time
+import base64
 import sqlite3
 import datetime
 from urllib.parse import quote_plus
@@ -21,6 +22,14 @@ import shutil
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.dirname(BASE_DIR)
+
+if FRONTEND_DIR not in sys.path:
+    sys.path.insert(0, FRONTEND_DIR)
+
+try:
+    from ai import ai_service
+except ImportError:
+    import ai_service
 
 IS_VERCEL = bool(os.environ.get("VERCEL"))
 if IS_VERCEL:
@@ -1389,6 +1398,190 @@ def search_google_images():
 
     selected = fallback_pool[start:start+count]
     return jsonify({"images": selected, "query": query, "start": start, "count": len(selected)})
+
+# --- Helper functions for AI Services ---
+def fetch_catalog_products_for_ai():
+    db = get_db()
+    rows = db.execute("""
+        SELECT p.*,
+               c.name as category_name,
+               v.name as vendor_name,
+               v.city as vendor_city
+        FROM products p
+        LEFT JOIN categories c ON p.category_id = c.id
+        LEFT JOIN vendors v ON p.vendor_id = v.id
+        WHERE p.status != 'deleted'
+        ORDER BY p.created_at DESC
+    """).fetchall()
+    prods = []
+    for r in rows:
+        d = dict(r)
+        d["categories"] = {"id": d["category_id"], "name": d["category_name"]}
+        d["vendors"] = {"id": d["vendor_id"], "name": d["vendor_name"], "city": d["vendor_city"]}
+        prods.append(d)
+    return prods
+
+def fetch_categories_for_ai():
+    db = get_db()
+    rows = db.execute("SELECT * FROM categories ORDER BY name ASC").fetchall()
+    return [dict(r) for r in rows]
+
+# --- AI Integration Endpoints ---
+
+@app.route("/api/ai/status", methods=["GET"])
+def ai_status():
+    api_key = ai_service.get_gemini_api_key(get_db())
+    return jsonify({
+        "gemini_configured": bool(api_key),
+        "active_model": "gemini-3.8-flash" if api_key else "Built-in Hyperlocal AI",
+        "vision_engine": "Gemini Multimodal" if api_key else "Smart Local Vision",
+        "voice_engine": "Web Speech + NLP Intent Parser",
+        "recommendation_engine": "Affinity & Feature Matching",
+        "features": ["image_search", "voice_search", "recently_viewed", "auto_recommendations", "ai_chatbot"]
+    })
+
+@app.route("/api/ai/image-search", methods=["POST"])
+def ai_image_search():
+    image_bytes = None
+    mime_type = "image/jpeg"
+    filename = ""
+
+    if "image" in request.files:
+        f = request.files["image"]
+        filename = f.filename
+        image_bytes = f.read()
+        if filename.lower().endswith(".png"):
+            mime_type = "image/png"
+        elif filename.lower().endswith(".webp"):
+            mime_type = "image/webp"
+    elif request.is_json and request.json.get("image"):
+        data_uri = request.json.get("image")
+        filename = request.json.get("filename", "uploaded_image.jpg")
+        if "," in data_uri:
+            header, encoded = data_uri.split(",", 1)
+            if "png" in header:
+                mime_type = "image/png"
+            elif "webp" in header:
+                mime_type = "image/webp"
+            image_bytes = base64.b64decode(encoded)
+        else:
+            image_bytes = base64.b64decode(data_uri)
+
+    if not image_bytes:
+        return jsonify({"error": "No image provided for visual search"}), 400
+
+    catalog = fetch_catalog_products_for_ai()
+    api_key = ai_service.get_gemini_api_key(get_db())
+
+    detected = None
+    engine = "local_vision"
+    if api_key:
+        try:
+            detected = ai_service.analyze_image_with_gemini(api_key, image_bytes, mime_type)
+            if detected:
+                engine = "gemini"
+        except Exception as e:
+            print("Gemini image search fallback:", e)
+
+    if not detected:
+        detected = ai_service.analyze_image_locally(image_bytes, filename)
+
+    matches = ai_service.match_products_by_visual_tags(catalog, detected)
+
+    return jsonify({
+        "detected": detected,
+        "matches": matches[:12],
+        "engine": engine,
+        "total_matches": len(matches)
+    })
+
+@app.route("/api/ai/voice-parse", methods=["POST"])
+def ai_voice_parse():
+    data = request.get_json(silent=True) or {}
+    transcript = data.get("transcript", "")
+    categories = fetch_categories_for_ai()
+    parsed = ai_service.parse_voice_query(transcript, categories)
+    return jsonify(parsed)
+
+@app.route("/api/ai/recommendations", methods=["POST"])
+def ai_recommendations():
+    data = request.get_json(silent=True) or {}
+    viewed_ids = data.get("viewed_ids", [])
+    limit = int(data.get("limit", 6))
+    catalog = fetch_catalog_products_for_ai()
+    recs = ai_service.generate_recommendations(viewed_ids, catalog, limit=limit)
+    return jsonify({
+        "recommendations": recs,
+        "count": len(recs),
+        "source": "recently_viewed_affinity"
+    })
+
+@app.route("/api/ai/chat", methods=["POST"])
+def ai_chat():
+    data = request.get_json(silent=True) or {}
+    message = data.get("message", "").strip()
+    history = data.get("history", [])
+
+    if not message:
+        return jsonify({"error": "Message is required"}), 400
+
+    catalog = fetch_catalog_products_for_ai()
+    categories = fetch_categories_for_ai()
+    api_key = ai_service.get_gemini_api_key(get_db())
+
+    # If Gemini is available
+    if api_key:
+        cat_lines = []
+        for p in catalog[:15]:
+            cat_lines.append(f"- [{p['id']}] {p['name']} ({p.get('category_name', 'General')}): ₹{p['price']}/{p.get('unit','item')} from {p.get('vendor_name','Local Shop')}")
+        catalog_summary = "\n".join(cat_lines)
+
+        order_info = ""
+        order_match = re.search(r"\b(ORD-[a-zA-Z0-9]+)\b", message, re.IGNORECASE) or re.search(r"\b(\d{10})\b", message)
+        if order_match:
+            val = order_match.group(1)
+            row = get_db().execute("SELECT * FROM orders WHERE id = ? OR customer_phone LIKE ? ORDER BY created_at DESC LIMIT 1", (val, f"%{val}%")).fetchone()
+            if row:
+                order_info = f"Found order: ID {row['id']}, Status: {row['order_status']}, Amount: ₹{row['total_amount']}, Payment: {row['payment_status']}, Items: {row['items']}"
+
+        gemini_reply = ai_service.chat_with_gemini(api_key, message, history, catalog_summary, order_info)
+        if gemini_reply:
+            found_pids = re.findall(r"\[PROD_ID:\s*([^\]]+)\]", gemini_reply)
+            suggested = [p for p in catalog if p["id"] in found_pids]
+            clean_reply = re.sub(r"\[PROD_ID:\s*[^\]]+\]", "", gemini_reply).strip()
+            return jsonify({
+                "reply": clean_reply,
+                "suggested_products": suggested,
+                "suggested_actions": ["View catalog", "Ask about COD", "Track order"],
+                "engine": "gemini"
+            })
+
+    # Local smart chat response
+    local_res = ai_service.chat_locally(message, catalog, categories, get_db())
+    local_res["engine"] = "local"
+    return jsonify(local_res)
+
+@app.route("/api/ai/settings", methods=["GET", "POST"])
+def ai_settings():
+    db = get_db()
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        new_key = data.get("gemini_api_key", "").strip()
+        success = ai_service.set_gemini_api_key_in_db(db, new_key)
+        return jsonify({
+            "success": success,
+            "message": "Gemini API key updated successfully" if new_key else "Gemini API key cleared (using local AI engine)",
+            "gemini_configured": bool(new_key)
+        })
+    else:
+        api_key = ai_service.get_gemini_api_key(db)
+        masked = ""
+        if api_key:
+            masked = api_key[:4] + "..." + api_key[-4:] if len(api_key) > 8 else "***"
+        return jsonify({
+            "gemini_configured": bool(api_key),
+            "masked_key": masked
+        })
 
 # --- Static Frontend Serving ---
 @app.route("/")

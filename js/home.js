@@ -599,9 +599,14 @@
     const p = products.find(x => String(x.id) === String(id));
     if (!p) return;
 
+    // Record in Recently Viewed
+    recordProductView(p);
+
     const dlg = document.createElement('dialog');
     dlg.className = 'modal product-detail-modal';
     const isOut = p.status === 'out_of_stock' || Number(p.stock_quantity || 0) <= 0;
+
+    const similarItems = products.filter(x => String(x.id) !== String(p.id) && (x.category_id === p.category_id || x.subcategory === p.subcategory)).slice(0, 3);
 
     dlg.innerHTML = `
       <button class="close" aria-label="Close">×</button>
@@ -645,9 +650,32 @@
       <button class="secondary full detail-like" style="margin-top:10px;">
         ${liked.includes(String(p.id)) ? '♥ Saved in Likes' : '♡ Save item'}
       </button>
+
+      ${similarItems.length ? `
+        <div style="margin-top:20px;border-top:1px solid var(--line);padding-top:14px;">
+          <span class="eyebrow dark" style="margin-bottom:8px;display:block;">✨ SIMILAR & RECOMMENDED</span>
+          <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;">
+            ${similarItems.map(sim => `
+              <div style="flex:0 0 135px;border:1px solid var(--line);border-radius:8px;padding:8px;background:#f8fafc;text-align:left;">
+                <img src="${escapeHtml(sim.image_url || 'assets/hero-poster.svg')}" style="width:100%;height:70px;object-fit:cover;border-radius:4px;margin-bottom:4px;">
+                <b style="font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sim.name)}</b>
+                <span style="font-size:11px;color:#087c3c;font-weight:700;">${money(sim.price)}</span>
+                <button type="button" class="add-cart-btn" data-similar-add="${escapeHtml(sim.id)}" style="padding:4px 6px;font-size:10px;margin-top:6px;width:100%;">+ Cart</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
     `;
 
     document.body.appendChild(dlg);
+
+    dlg.querySelectorAll('[data-similar-add]').forEach(btn => {
+      btn.onclick = () => {
+        const sim = products.find(x => String(x.id) === String(btn.dataset.similarAdd));
+        if (sim) addToCart(sim, 1);
+      };
+    });
 
     let modalQty = 1;
     dlg.querySelector('#modalQtyDec').onclick = () => {
@@ -859,6 +887,8 @@
 
       renderCategoryOptions();
       renderProducts();
+      renderRecentlyViewedShelf();
+      loadRecommendations();
       $('#resultsMessage').textContent = `Showing ${products.length} live products available for Cash on Delivery.`;
     } catch (err) {
       console.error('Catalog load failed:', err);
@@ -961,9 +991,643 @@
     if (!video.muted) video.play().catch(() => toast('Click video to enable sound.'));
   });
 
+  // =========================================================================
+  // 1. RECENTLY VIEWED PRODUCTS
+  // =========================================================================
+  function getRecentlyViewed() {
+    try {
+      return JSON.parse(localStorage.getItem('mm_recently_viewed') || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  function recordProductView(product) {
+    if (!product || !product.id) return;
+    let list = getRecentlyViewed();
+    list = list.filter(item => String(item.id) !== String(product.id));
+    list.unshift({
+      id: product.id,
+      name: product.name,
+      price: product.price,
+      unit: product.unit || 'piece',
+      image_url: product.image_url || '',
+      category_name: product.categories?.name || product.category_name || 'General',
+      vendor_name: product.vendors?.name || product.vendor_name || 'Local Shop',
+      viewed_at: Date.now()
+    });
+    if (list.length > 20) list = list.slice(0, 20);
+    localStorage.setItem('mm_recently_viewed', JSON.stringify(list));
+    renderRecentlyViewedShelf();
+    loadRecommendations();
+  }
+
+  function renderRecentlyViewedShelf() {
+    const section = $('#recentlyViewedSection');
+    const track = $('#recentlyViewedTrack');
+    if (!section || !track) return;
+
+    const list = getRecentlyViewed();
+    if (!list.length) {
+      section.classList.add('hidden');
+      return;
+    }
+
+    section.classList.remove('hidden');
+    track.innerHTML = list.map(item => `
+      <div class="shelf-card">
+        <img class="shelf-card-img" src="${escapeHtml(item.image_url || 'assets/hero-poster.svg')}" alt="${escapeHtml(item.name)}" data-preview="${escapeHtml(item.id)}" loading="lazy">
+        <div class="shelf-card-body">
+          <span class="product-category-badge" style="position:static;display:inline-block;margin-bottom:6px;width:fit-content;">${escapeHtml(item.category_name)}</span>
+          <button type="button" class="shelf-card-title" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
+          <div class="shelf-card-vendor">⌂ ${escapeHtml(item.vendor_name)}</div>
+          <div class="shelf-card-price">${money(item.price)}</div>
+          <div class="shelf-card-actions">
+            <button type="button" class="add-cart-btn" data-recent-cart="${escapeHtml(item.id)}">🛒 Cart</button>
+            <button type="button" class="order-cod-btn" data-recent-cod="${escapeHtml(item.id)}">⚡ COD</button>
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    track.querySelectorAll('[data-preview]').forEach(el => {
+      el.onclick = () => previewProduct(el.dataset.preview);
+    });
+    track.querySelectorAll('[data-recent-cart]').forEach(el => {
+      el.onclick = () => {
+        const pid = el.dataset.recentCart;
+        const p = products.find(x => String(x.id) === String(pid)) || list.find(x => String(x.id) === String(pid));
+        if (p) addToCart(p, 1);
+      };
+    });
+    track.querySelectorAll('[data-recent-cod]').forEach(el => {
+      el.onclick = () => {
+        const pid = el.dataset.recentCod;
+        const p = products.find(x => String(x.id) === String(pid)) || list.find(x => String(x.id) === String(pid));
+        if (p) {
+          addToCart(p, 1, false);
+          renderCartModal();
+          openModal('#cartDialog');
+        }
+      };
+    });
+  }
+
+  $('#clearRecentBtn')?.addEventListener('click', () => {
+    localStorage.removeItem('mm_recently_viewed');
+    renderRecentlyViewedShelf();
+    loadRecommendations();
+    toast('Browsing history cleared.');
+  });
+  $('#recentPrev')?.addEventListener('click', () => $('#recentlyViewedTrack')?.scrollBy({ left: -320, behavior: 'smooth' }));
+  $('#recentNext')?.addEventListener('click', () => $('#recentlyViewedTrack')?.scrollBy({ left: 320, behavior: 'smooth' }));
+
+  // =========================================================================
+  // 2. AUTO RECOMMENDATIONS (RECENTLY VIEWED AFFINITY)
+  // =========================================================================
+  async function loadRecommendations() {
+    const track = $('#recommendationsTrack');
+    if (!track) return;
+
+    const recent = getRecentlyViewed();
+    const viewedIds = recent.map(x => x.id);
+
+    try {
+      const res = await window.mmApiFetch('/ai/recommendations', {
+        method: 'POST',
+        body: { viewed_ids: viewedIds, limit: 8 }
+      });
+      const recs = res.recommendations || [];
+      if (!recs.length) {
+        track.innerHTML = '<p class="results-message" style="margin:12px 6px;">Browse products to see personalized AI recommendations here.</p>';
+        return;
+      }
+
+      track.innerHTML = recs.map(item => {
+        const cat = item.categories?.name || item.category_name || 'Local find';
+        const vendor = item.vendors?.name || item.vendor_name || 'Local shop';
+        const reason = item.recommendation_reason || 'Recommended based on your interest';
+
+        return `
+          <div class="shelf-card">
+            <img class="shelf-card-img" src="${escapeHtml(item.image_url || 'assets/hero-poster.svg')}" alt="${escapeHtml(item.name)}" data-preview="${escapeHtml(item.id)}" loading="lazy">
+            <div class="shelf-card-body">
+              <span class="ai-reason-pill" title="${escapeHtml(reason)}">✨ ${escapeHtml(reason)}</span>
+              <button type="button" class="shelf-card-title" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
+              <div class="shelf-card-vendor">⌂ ${escapeHtml(vendor)}</div>
+              <div class="shelf-card-price">${money(item.price)}</div>
+              <div class="shelf-card-actions">
+                <button type="button" class="add-cart-btn" data-rec-cart="${escapeHtml(item.id)}">🛒 Cart</button>
+                <button type="button" class="order-cod-btn" data-rec-cod="${escapeHtml(item.id)}">⚡ COD</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      track.querySelectorAll('[data-preview]').forEach(el => {
+        el.onclick = () => previewProduct(el.dataset.preview);
+      });
+      track.querySelectorAll('[data-rec-cart]').forEach(el => {
+        el.onclick = () => {
+          const p = products.find(x => String(x.id) === String(el.dataset.recCart));
+          if (p) addToCart(p, 1);
+        };
+      });
+      track.querySelectorAll('[data-rec-cod]').forEach(el => {
+        el.onclick = () => {
+          const p = products.find(x => String(x.id) === String(el.dataset.recCod));
+          if (p) {
+            addToCart(p, 1, false);
+            renderCartModal();
+            openModal('#cartDialog');
+          }
+        };
+      });
+    } catch (err) {
+      console.warn('AI Recommendations load note:', err);
+    }
+  }
+
+  $('#recsPrev')?.addEventListener('click', () => $('#recommendationsTrack')?.scrollBy({ left: -320, behavior: 'smooth' }));
+  $('#recsNext')?.addEventListener('click', () => $('#recommendationsTrack')?.scrollBy({ left: 320, behavior: 'smooth' }));
+
+  // =========================================================================
+  // 3. AI IMAGE SEARCH (VISUAL RECOGNITION)
+  // =========================================================================
+  function initImageSearch() {
+    const openBtn1 = $('#imageSearchBtn');
+    const openBtn2 = $('#catalogImageSearchBtn');
+    const dropzone = $('#imageDropzone');
+    const fileInput = $('#imageFileInput');
+    const statusBox = $('#imageSearchStatus');
+    const previewThumb = $('#imageSearchPreviewThumb');
+    const statusTitle = $('#imageSearchStatusTitle');
+    const statusSub = $('#imageSearchStatusSub');
+    const applyBtn = $('#applyImageSearchBtn');
+
+    const openDialog = () => {
+      statusBox.classList.add('hidden');
+      applyBtn.classList.add('hidden');
+      openModal('#imageSearchDialog');
+    };
+
+    if (openBtn1) openBtn1.onclick = openDialog;
+    if (openBtn2) openBtn2.onclick = openDialog;
+
+    if (dropzone && fileInput) {
+      dropzone.onclick = () => fileInput.click();
+      dropzone.ondragover = e => { e.preventDefault(); dropzone.classList.add('dragover'); };
+      dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+      dropzone.ondrop = e => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          processImageFile(e.dataTransfer.files[0]);
+        }
+      };
+      fileInput.onchange = () => {
+        if (fileInput.files && fileInput.files[0]) {
+          processImageFile(fileInput.files[0]);
+        }
+      };
+    }
+
+    async function processImageFile(file) {
+      statusBox.classList.remove('hidden');
+      applyBtn.classList.add('hidden');
+      statusTitle.textContent = 'Analyzing image with AI…';
+      statusSub.textContent = 'Detecting category, visual features & matching catalog items';
+
+      const reader = new FileReader();
+      reader.onload = async e => {
+        const dataUrl = e.target.result;
+        previewThumb.src = dataUrl;
+        previewThumb.style.display = 'block';
+
+        try {
+          const res = await window.mmApiFetch('/ai/image-search', {
+            method: 'POST',
+            body: { image: dataUrl, filename: file.name }
+          });
+          handleVisualSearchResults(res, dataUrl);
+        } catch (err) {
+          statusTitle.textContent = 'Image search failed';
+          statusSub.textContent = err.message || 'Please try another photo';
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    $$('.image-sample-chip').forEach(btn => {
+      btn.onclick = async () => {
+        const q = btn.dataset.sampleQuery;
+        const imgUrl = btn.dataset.sampleImg;
+        statusBox.classList.remove('hidden');
+        previewThumb.src = imgUrl;
+        previewThumb.style.display = 'block';
+        statusTitle.textContent = `Analyzing ${btn.textContent.trim()}…`;
+        statusSub.textContent = 'Matching with visual catalogue…';
+
+        try {
+          const res = await window.mmApiFetch('/ai/image-search', {
+            method: 'POST',
+            body: { image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP...', filename: `${q}.jpg` }
+          });
+          handleVisualSearchResults(res, imgUrl);
+        } catch (err) {
+          statusTitle.textContent = 'Match complete';
+          statusSub.textContent = `Found catalog items for ${q}`;
+          applyBtn.classList.remove('hidden');
+          applyBtn.textContent = 'View Matches →';
+          applyBtn.onclick = () => {
+            closeModal('#imageSearchDialog');
+            query = q;
+            $('#searchInput').value = q;
+            renderProducts();
+            $('#discover').scrollIntoView({ behavior: 'smooth' });
+          };
+        }
+      };
+    });
+
+    function handleVisualSearchResults(res, thumbUrl) {
+      const detected = res.detected || {};
+      const matches = res.matches || [];
+
+      statusTitle.textContent = `✨ Identified: ${detected.detected_item || 'Product'} (${detected.category || 'General'})`;
+      statusSub.textContent = `Found ${matches.length} matching products with visual similarity!`;
+      applyBtn.classList.remove('hidden');
+      applyBtn.textContent = `View ${matches.length} Visual Matches in Catalog →`;
+
+      applyBtn.onclick = () => {
+        closeModal('#imageSearchDialog');
+        applyVisualSearchMatches(matches, detected);
+      };
+    }
+
+    function applyVisualSearchMatches(matches, detected) {
+      if (!matches.length) {
+        toast('No direct matches found. Try another photo or keyword.');
+        return;
+      }
+      query = '';
+      $('#searchInput').value = detected.detected_item || '';
+      if ($('#catalogSearchInput')) $('#catalogSearchInput').value = detected.detected_item || '';
+      
+      const grid = $('#productGrid');
+      if (grid) {
+        grid.innerHTML = matches.map(p => {
+          const cat = p.categories?.name || 'Local find';
+          const vendor = p.vendors?.name || 'Local shop';
+          const matchPercent = p.match_percentage || 85;
+          const matchReason = p.visual_reason || 'Visual similarity match';
+          const unavailable = p.status === 'out_of_stock' || Number(p.stock_quantity || 0) <= 0;
+
+          return `
+            <article class="live-product-card">
+              <button class="live-product-image" data-preview="${escapeHtml(p.id)}" aria-label="Preview ${escapeHtml(p.name)}">
+                ${p.image_url ? `<img loading="lazy" src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}">` : '<span class="no-product-image">📦</span>'}
+                <span class="product-category-badge">${escapeHtml(cat)}</span>
+                <span class="visual-match-pill">📷 ${matchPercent}% Visual Match</span>
+              </button>
+              <div class="live-product-body">
+                <span class="ai-reason-pill" style="margin-bottom:6px;">✨ ${escapeHtml(matchReason)}</span>
+                <button class="live-product-name" data-preview="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>
+                <p class="live-product-vendor">⌂ ${escapeHtml(vendor)}</p>
+                <div class="live-product-bottom">
+                  <strong>${money(p.price)}</strong>
+                  <span class="stock-tag ${unavailable ? 'out' : ''}">${unavailable ? 'Out of stock' : 'In stock (COD)'}</span>
+                </div>
+                <div class="product-action-row">
+                  <button class="add-cart-btn" data-add-cart="${escapeHtml(p.id)}" ${unavailable ? 'disabled' : ''}>
+                    🛒 Cart
+                  </button>
+                  <button class="order-cod-btn" data-buy-cod="${escapeHtml(p.id)}" ${unavailable ? 'disabled' : ''}>
+                    ⚡ Order (COD)
+                  </button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('');
+
+        grid.querySelectorAll('[data-preview]').forEach(btn => btn.onclick = () => previewProduct(btn.dataset.preview));
+        grid.querySelectorAll('[data-add-cart]').forEach(btn => {
+          btn.onclick = e => {
+            e.stopPropagation();
+            const p = matches.find(x => String(x.id) === String(btn.dataset.addCart));
+            if (p) addToCart(p, 1);
+          };
+        });
+        grid.querySelectorAll('[data-buy-cod]').forEach(btn => {
+          btn.onclick = e => {
+            e.stopPropagation();
+            const p = matches.find(x => String(x.id) === String(btn.dataset.buyCod));
+            if (p) {
+              addToCart(p, 1, false);
+              renderCartModal();
+              openModal('#cartDialog');
+            }
+          };
+        });
+      }
+
+      $('#resultsMessage').textContent = `Showing ${matches.length} visual matches for "${detected.detected_item || 'uploaded image'}".`;
+      $('#discover').scrollIntoView({ behavior: 'smooth' });
+      toast(`📷 AI Image Search: found ${matches.length} matches!`);
+    }
+  }
+
+  // =========================================================================
+  // 4. AI VOICE SEARCH (SPEECH RECOGNITION + INTENT PARSER)
+  // =========================================================================
+  let voiceRecognition = null;
+
+  function initVoiceSearch() {
+    const openBtn1 = $('#voiceSearchBtn');
+    const openBtn2 = $('#catalogVoiceSearchBtn');
+    const transcriptBox = $('#voiceTranscriptBox');
+    const stopBtn = $('#stopVoiceSearchBtn');
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const startListening = () => {
+      openModal('#voiceSearchDialog');
+      transcriptBox.textContent = 'Listening… speak now';
+
+      if (!SpeechRec) {
+        transcriptBox.textContent = 'Speech Recognition is not supported by your browser. Please type your search.';
+        return;
+      }
+
+      try {
+        if (voiceRecognition) voiceRecognition.abort();
+        voiceRecognition = new SpeechRec();
+        voiceRecognition.continuous = false;
+        voiceRecognition.interimResults = true;
+        voiceRecognition.lang = 'en-IN';
+
+        voiceRecognition.onresult = e => {
+          const transcript = Array.from(e.results)
+            .map(r => r[0].transcript)
+            .join('');
+          transcriptBox.textContent = `"${transcript}"`;
+        };
+
+        voiceRecognition.onerror = e => {
+          console.warn('Speech recognition error:', e.error);
+          transcriptBox.textContent = `Voice status: ${e.error}. Click Done to search.`;
+        };
+
+        voiceRecognition.onend = async () => {
+          const finalTranscript = transcriptBox.textContent.replace(/^"|"$/g, '').trim();
+          if (finalTranscript && !finalTranscript.startsWith('Listening') && !finalTranscript.startsWith('Say:')) {
+            await handleVoiceTranscript(finalTranscript);
+          }
+        };
+
+        voiceRecognition.start();
+      } catch (err) {
+        console.warn('Voice start note:', err);
+      }
+    };
+
+    if (openBtn1) openBtn1.onclick = startListening;
+    if (openBtn2) openBtn2.onclick = startListening;
+
+    if (stopBtn) {
+      stopBtn.onclick = () => {
+        if (voiceRecognition) voiceRecognition.stop();
+        closeModal('#voiceSearchDialog');
+      };
+    }
+
+    async function handleVoiceTranscript(transcript) {
+      closeModal('#voiceSearchDialog');
+      toast(`🎙️ Heard: "${transcript}"`);
+
+      try {
+        const res = await window.mmApiFetch('/ai/voice-parse', {
+          method: 'POST',
+          body: { transcript }
+        });
+
+        const intent = res || {};
+        query = intent.clean_query || transcript;
+        $('#searchInput').value = query;
+        if ($('#catalogSearchInput')) $('#catalogSearchInput').value = query;
+
+        if (intent.detected_category && intent.detected_category !== 'All') {
+          activeCategory = intent.detected_category;
+          setCategory(activeCategory);
+        }
+
+        if (intent.sort_by && $('#sortProducts')) {
+          $('#sortProducts').value = intent.sort_by;
+        }
+
+        renderProducts();
+
+        if (intent.max_price) {
+          const grid = $('#productGrid');
+          grid.querySelectorAll('.live-product-card').forEach(card => {
+            const pid = card.querySelector('[data-add-cart]')?.dataset.addCart;
+            const p = products.find(x => String(x.id) === String(pid));
+            if (p && Number(p.price) > intent.max_price) {
+              card.remove();
+            }
+          });
+          toast(`🎙️ Filtered items under ₹${intent.max_price}`);
+        }
+
+        $('#discover').scrollIntoView({ behavior: 'smooth' });
+      } catch (err) {
+        query = transcript;
+        $('#searchInput').value = query;
+        renderProducts();
+        $('#discover').scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+  }
+
+  // =========================================================================
+  // 5. AI CHATBOT (SHOPPING COPILOT)
+  // =========================================================================
+  function initAiChatbot() {
+    const launcher = $('#aiChatLauncher');
+    const drawer = $('#aiChatDrawer');
+    const closeBtn = $('#closeChatBtn');
+    const minBtn = $('#minimizeChatBtn');
+    const form = $('#aiChatForm');
+    const input = $('#aiChatInput');
+    const messagesContainer = $('#aiChatMessages');
+    const chatVoiceBtn = $('#chatVoiceBtn');
+
+    if (!launcher || !drawer) return;
+
+    let chatHistory = [];
+
+    launcher.onclick = () => {
+      drawer.classList.toggle('hidden');
+      if (!drawer.classList.contains('hidden')) {
+        input.focus();
+        updateAiEngineStatus();
+      }
+    };
+    if (closeBtn) closeBtn.onclick = () => drawer.classList.add('hidden');
+    if (minBtn) minBtn.onclick = () => drawer.classList.add('hidden');
+
+    async function updateAiEngineStatus() {
+      try {
+        const st = await window.mmApiFetch('/ai/status');
+        const badge = $('#aiEngineStatusBadge');
+        if (badge) {
+          badge.textContent = st.gemini_configured ? '● Online · Powered by Gemini Flash' : '● Online · Hyperlocal AI Copilot';
+        }
+      } catch {}
+    }
+
+    const appendMessage = (sender, htmlContent) => {
+      const div = document.createElement('div');
+      div.className = `ai-bubble ${sender === 'user' ? 'ai-bubble-user' : 'ai-bubble-bot'}`;
+      div.innerHTML = htmlContent;
+      messagesContainer.appendChild(div);
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      return div;
+    };
+
+    const showTypingIndicator = () => {
+      const ind = document.createElement('div');
+      ind.className = 'ai-bubble ai-bubble-bot typing-indicator';
+      ind.id = 'aiTypingDots';
+      ind.innerHTML = 'Thinking<span style="animation: pulse 1s infinite">…</span>';
+      messagesContainer.appendChild(ind);
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    };
+
+    const hideTypingIndicator = () => {
+      const ind = $('#aiTypingDots');
+      if (ind) ind.remove();
+    };
+
+    const sendChatMessage = async text => {
+      const msg = (text || input.value || '').trim();
+      if (!msg) return;
+
+      appendMessage('user', escapeHtml(msg));
+      input.value = '';
+      showTypingIndicator();
+
+      chatHistory.push({ role: 'user', text: msg });
+
+      try {
+        const res = await window.mmApiFetch('/ai/chat', {
+          method: 'POST',
+          body: { message: msg, history: chatHistory }
+        });
+
+        hideTypingIndicator();
+
+        let botReply = res.reply || 'Here is what I found for you.';
+        botReply = escapeHtml(botReply)
+          .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+          .replace(/\n/g, '<br>');
+
+        const botMsgDiv = appendMessage('bot', botReply);
+
+        chatHistory.push({ role: 'model', text: res.reply || '' });
+
+        if (res.suggested_products && res.suggested_products.length) {
+          const cardsHtml = res.suggested_products.map(p => `
+            <div class="ai-chat-product-card">
+              <img class="ai-chat-product-img" src="${escapeHtml(p.image_url || 'assets/hero-poster.svg')}" alt="${escapeHtml(p.name)}">
+              <div class="ai-chat-product-info">
+                <b>${escapeHtml(p.name)}</b>
+                <span>${money(p.price)}</span> · <small style="color:var(--muted);">${escapeHtml(p.vendors?.name || p.vendor_name || 'Local Shop')}</small>
+              </div>
+              <button type="button" class="add-cart-btn" data-chat-add="${escapeHtml(p.id)}" style="padding:6px 10px;font-size:11px;">
+                🛒 Add
+              </button>
+            </div>
+          `).join('');
+
+          const prodWrap = document.createElement('div');
+          prodWrap.innerHTML = cardsHtml;
+          prodWrap.querySelectorAll('[data-chat-add]').forEach(btn => {
+            btn.onclick = () => {
+              const pid = btn.dataset.chatAdd;
+              const p = res.suggested_products.find(x => String(x.id) === String(pid)) || products.find(x => String(x.id) === String(pid));
+              if (p) addToCart(p, 1);
+            };
+          });
+          botMsgDiv.appendChild(prodWrap);
+          messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        }
+
+        if (res.suggested_actions && res.suggested_actions.length) {
+          const chipsWrap = document.createElement('div');
+          chipsWrap.className = 'ai-chat-chip-row';
+          chipsWrap.innerHTML = res.suggested_actions.map(act => `
+            <button type="button" class="ai-chip" data-chat-prompt="${escapeHtml(act)}">${escapeHtml(act)}</button>
+          `).join('');
+          chipsWrap.querySelectorAll('[data-chat-prompt]').forEach(btn => {
+            btn.onclick = () => sendChatMessage(btn.dataset.chatPrompt);
+          });
+          messagesContainer.appendChild(chipsWrap);
+          messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        }
+      } catch (err) {
+        hideTypingIndicator();
+        appendMessage('bot', `Sorry, I encountered an issue: ${escapeHtml(err.message)}`);
+      }
+    };
+
+    if (form) {
+      form.onsubmit = e => {
+        e.preventDefault();
+        sendChatMessage();
+      };
+    }
+
+    $$('.ai-chip').forEach(btn => {
+      btn.onclick = () => sendChatMessage(btn.dataset.chatPrompt);
+    });
+
+    if (chatVoiceBtn) {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      chatVoiceBtn.onclick = () => {
+        if (!SpeechRec) {
+          toast('Speech Recognition not supported in this browser.');
+          return;
+        }
+        chatVoiceBtn.classList.add('recording');
+        toast('🎙️ Listening for chatbot query…');
+        const rec = new SpeechRec();
+        rec.lang = 'en-IN';
+        rec.onresult = e => {
+          const t = e.results[0][0].transcript;
+          input.value = t;
+          chatVoiceBtn.classList.remove('recording');
+          sendChatMessage(t);
+        };
+        rec.onerror = () => chatVoiceBtn.classList.remove('recording');
+        rec.onend = () => chatVoiceBtn.classList.remove('recording');
+        rec.start();
+      };
+    }
+  }
+
   // Initialize
   updateCartUI();
   updateProfileHeader();
   loadCatalog();
   checkVendorStatus();
+
+  // Initialize AI Integrations
+  renderRecentlyViewedShelf();
+  loadRecommendations();
+  initImageSearch();
+  initVoiceSearch();
+  initAiChatbot();
 })();

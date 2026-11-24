@@ -298,19 +298,23 @@ async function loadAll() {
 // --- Tab Switching ---
 window.switchTab = function (tab) {
   currentTab = tab;
-  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories'].forEach(t => {
+  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories', 'ai'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
     const sec = $(`${t}Section`);
     if (btn) btn.classList.toggle('active', t === tab);
     if (sec) sec.classList.toggle('hidden', t !== tab);
   });
 
+  if (tab === 'ai') {
+    loadAiSettings();
+  }
+
   $('vendorFormPage').classList.add('hidden');
   $('productFormPage').classList.add('hidden');
 };
 
 function showPage(page) {
-  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -1038,6 +1042,55 @@ $('generateDescriptionBtn').onclick = () => {
   const desc = `Discover fresh and authentic ${name}, a premium addition to our ${cat} collection (${sub}). Sourced directly from local verified shops, this high-quality item is available for convenient Cash on Delivery across your neighbourhood. Guaranteed quality, fast local delivery, and pay-at-your-door convenience.`;
   $('productDescription').value = desc;
   msg('productMsg', 'Product description generated!', true);
+};
+
+// AI Settings Management
+async function loadAiSettings() {
+  try {
+    const res = await window.mmApiFetch('/ai/settings');
+    const statusMsg = $('geminiKeyStatusMsg');
+    const input = $('geminiApiKeyInput');
+    const visionBadge = $('aiVisionStatusBadge');
+    if (res.gemini_configured) {
+      if (statusMsg) statusMsg.innerHTML = `<span style="color:#166534;font-weight:700;">✓ Active: Gemini 3.8 Flash configured (${escapeHtml(res.masked_key)})</span>`;
+      if (visionBadge) visionBadge.textContent = '● Active (Gemini Multimodal)';
+    } else {
+      if (statusMsg) statusMsg.innerHTML = `<span style="color:#0369a1;font-weight:600;">ℹ Built-in Smart Local AI active. Optional: enter Gemini API Key to enable cloud LLM.</span>`;
+      if (visionBadge) visionBadge.textContent = '● Active (Local Vision)';
+    }
+  } catch (err) {
+    console.warn('AI Settings load note:', err);
+  }
+}
+
+$('saveGeminiKeyBtn').onclick = async () => {
+  const key = $('geminiApiKeyInput').value.trim();
+  if (!key) return alert('Please enter a Gemini API Key to save.');
+  try {
+    await window.mmApiFetch('/ai/settings', {
+      method: 'POST',
+      body: { gemini_api_key: key }
+    });
+    $('geminiApiKeyInput').value = '';
+    loadAiSettings();
+    alert('Gemini API key saved! Multimodal Gemini Flash features activated.');
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+$('clearGeminiKeyBtn').onclick = async () => {
+  if (!confirm('Clear Gemini API key and revert to built-in local AI engine?')) return;
+  try {
+    await window.mmApiFetch('/ai/settings', {
+      method: 'POST',
+      body: { gemini_api_key: '' }
+    });
+    loadAiSettings();
+    alert('Gemini key removed. Reverted to built-in local AI engine.');
+  } catch (err) {
+    alert(err.message);
+  }
 };
 
 // Modal helpers
