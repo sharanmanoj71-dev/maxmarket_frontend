@@ -498,16 +498,16 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
     msg = message.strip()
     low = msg.lower()
 
-    # 1. Check for live order status query (e.g., ORD-xxx or 'track order' or phone number)
-    order_id_match = re.search(r"\b(ORD-[a-zA-Z0-9]+)\b", msg, re.IGNORECASE)
+    # 1. Check for live order status query (e.g., ORD-xxx, COD-xxx, or 'track order', or phone number)
+    order_id_match = re.search(r"\b((?:ORD|COD)-[a-zA-Z0-9\-]+)\b", msg, re.IGNORECASE)
     phone_match = re.search(r"\b(\d{10})\b", msg)
 
-    if (order_id_match or phone_match or any(w in low for w in ["track", "status of order", "where is my order"])) and db_conn:
+    if (order_id_match or phone_match or any(w in low for w in ["track", "status of order", "where is my order", "order status"])) and db_conn:
         query_val = order_id_match.group(1) if order_id_match else (phone_match.group(1) if phone_match else None)
         if query_val:
             try:
                 row = db_conn.execute("""
-                    SELECT id, customer_name, customer_phone, total_amount, order_status, payment_status, items, created_at
+                    SELECT *
                     FROM orders
                     WHERE id = ? OR customer_phone LIKE ?
                     ORDER BY created_at DESC LIMIT 1
@@ -515,8 +515,9 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                 if row:
                     order = dict(row)
                     items_cnt = 0
+                    raw_items = order.get("items_json") or order.get("items") or "[]"
                     try:
-                        items_cnt = len(json.loads(order.get("items") or "[]"))
+                        items_cnt = len(json.loads(raw_items))
                     except Exception:
                         pass
                     return {
@@ -526,12 +527,18 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                     }
                 else:
                     return {
-                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `ORD-...`) or 10-digit mobile number.",
+                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `COD-20261124-7891` or `ORD-MUM-8491`) or 10-digit mobile number.",
                         "suggested_products": [],
                         "suggested_actions": ["View My Orders", "Browse catalog"]
                     }
             except Exception as e:
                 print("Order lookup error:", e)
+        else:
+            return {
+                "reply": "📦 To track your delivery, please provide your **Order ID** (e.g. `COD-20261124-7891` or `ORD-MUM-8491`) or your registered **10-digit mobile number**! All MAXMARKET deliveries are 100% Cash on Delivery (COD).",
+                "suggested_products": [],
+                "suggested_actions": ["Track COD-20261124-7891", "Browse catalog"]
+            }
 
     # 2. Cash on Delivery (COD) Questions
     if any(w in low for w in ["cod", "cash on delivery", "how to pay", "payment", "card", "upi", "online payment"]):

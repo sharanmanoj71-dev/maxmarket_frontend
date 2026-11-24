@@ -1468,15 +1468,44 @@
 
     let chatHistory = [];
 
-    launcher.onclick = () => {
-      drawer.classList.toggle('hidden');
-      if (!drawer.classList.contains('hidden')) {
-        input.focus();
-        updateAiEngineStatus();
+    const closeDrawer = (e) => {
+      if (e) { e.preventDefault(); e.stopPropagation(); }
+      drawer.classList.add('hidden');
+      drawer.style.display = 'none';
+    };
+
+    const openDrawer = () => {
+      drawer.classList.remove('hidden');
+      drawer.style.display = 'flex';
+      input.focus();
+      updateAiEngineStatus();
+    };
+
+    launcher.onclick = (e) => {
+      e.stopPropagation();
+      if (drawer.classList.contains('hidden') || drawer.style.display === 'none') {
+        openDrawer();
+      } else {
+        closeDrawer();
       }
     };
-    if (closeBtn) closeBtn.onclick = () => drawer.classList.add('hidden');
-    if (minBtn) minBtn.onclick = () => drawer.classList.add('hidden');
+
+    if (closeBtn) closeBtn.onclick = closeDrawer;
+    if (minBtn) minBtn.onclick = closeDrawer;
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && (!drawer.classList.contains('hidden') || drawer.style.display === 'flex')) {
+        closeDrawer();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!drawer.classList.contains('hidden') && drawer.style.display !== 'none') {
+        if (!drawer.contains(e.target) && !launcher.contains(e.target)) {
+          closeDrawer();
+        }
+      }
+    });
 
     async function updateAiEngineStatus() {
       try {

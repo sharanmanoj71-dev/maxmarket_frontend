@@ -193,90 +193,188 @@ def init_db():
         cursor.execute("ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT")
     except Exception:
         pass
-    cursor.execute("SELECT COUNT(*) FROM categories")
-    if cursor.fetchone()[0] == 0:
-        seed_categories = [
-            ("cat-groceries", "Groceries", "Fresh farm staples, spices, pulses, rice and daily cooking necessities", "🥬"),
-            ("cat-food", "Food & Bakery", "Handcrafted artisan breads, sweets, snacks, and ready-to-eat treats", "🥐"),
-            ("cat-dairy", "Dairy & Cold", "Farm fresh cow and buffalo milk, paneer, curd, butter, and cheese", "🥛"),
-            ("cat-fashion", "Fashion", "Local handcrafted apparel, traditional textiles, and trending streetwear", "👕"),
-            ("cat-electronics", "Electronics", "Neighbourhood tech essentials, mobile accessories, cables, and audio gear", "🎧"),
-            ("cat-home", "Home & Living", "Decor, kitchenware, bedding, plants, and handy home goods", "🪴"),
-            ("cat-beauty", "Beauty & Ritual", "Herbal skincare, grooming oils, organic soaps, and personal wellness", "🌸"),
-            ("cat-other", "Other Essentials", "General supplies, stationery, pet food, and neighbourhood items", "📦")
-        ]
-        cursor.executemany("INSERT INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)", seed_categories)
+    # Seed Categories (Insert or ignore)
+    seed_categories = [
+        ("cat-groceries", "Groceries", "Fresh farm staples, spices, pulses, rice and daily cooking necessities", "🥬"),
+        ("cat-food", "Food & Bakery", "Handcrafted artisan breads, sweets, snacks, and ready-to-eat treats", "🥐"),
+        ("cat-dairy", "Dairy & Cold", "Farm fresh cow and buffalo milk, paneer, curd, butter, and cheese", "🥛"),
+        ("cat-fashion", "Fashion", "Local handcrafted apparel, traditional textiles, and trending streetwear", "👕"),
+        ("cat-electronics", "Electronics", "Neighbourhood tech essentials, mobile accessories, cables, and audio gear", "🎧"),
+        ("cat-home", "Home & Living", "Decor, kitchenware, bedding, plants, and handy home goods", "🪴"),
+        ("cat-beauty", "Beauty & Ritual", "Herbal skincare, grooming oils, organic soaps, and personal wellness", "🌸"),
+        ("cat-other", "Other Essentials", "General supplies, stationery, pet food, and neighbourhood items", "📦")
+    ]
+    cursor.executemany("INSERT OR IGNORE INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)", seed_categories)
 
-    # Seed Vendors if empty
-    cursor.execute("SELECT COUNT(*) FROM vendors")
-    if cursor.fetchone()[0] == 0:
-        seed_vendors = [
-            ("ven-green-basket", "vendor-user-1", "Green Basket Organics", "Ramesh Patel", "+91 98765 43210", "greenbasket@maxmarket.local", "Shop 4, Market Road, Near Clock Tower", "Mumbai", "Fresh organic produce directly sourced from local farms and certified growers.", "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80", "active"),
-            ("ven-city-bakes", "vendor-user-2", "City Fresh Bakery & Dairy", "Anita Desai", "+91 98220 12345", "citybakes@maxmarket.local", "12 Heritage Lane, Opp. Central Park", "Mumbai", "Daily baked sourdough, tea cakes, pure ghee, and fresh morning milk.", "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80", "active"),
-            ("ven-apex-tech", "vendor-user-3", "Apex Tech & Audio", "Vikram Singh", "+91 97110 88990", "apextech@maxmarket.local", "Building 2, Electronic Street, Station Road", "Mumbai", "Your trusted local electronics store with genuine accessories and gadget care.", "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=400&q=80", "active")
-        ]
-        cursor.executemany("INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_vendors)
+    # Seed Vendors (Insert or ignore)
+    seed_vendors = [
+        ("ven-green-basket", "vendor-user-1", "Green Basket Organics", "Ramesh Patel", "+91 98765 43210", "greenbasket@maxmarket.local", "Shop 4, Market Road, Near Clock Tower", "Mumbai", "Fresh organic produce directly sourced from local farms and certified growers.", "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-city-bakes", "vendor-user-2", "City Fresh Bakery & Dairy", "Anita Desai", "+91 98220 12345", "citybakes@maxmarket.local", "12 Heritage Lane, Opp. Central Park", "Mumbai", "Daily baked sourdough, tea cakes, pure ghee, and fresh morning milk.", "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-apex-tech", "vendor-user-3", "Apex Tech & Audio", "Vikram Singh", "+91 97110 88990", "apextech@maxmarket.local", "Building 2, Electronic Street, Station Road", "Mumbai", "Your trusted local electronics store with genuine accessories and gadget care.", "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-shree-krishna", "vendor-user-4", "Shree Krishna Sweets & Farsan", "Manish Joshi", "+91 98333 44556", "krishnasweets@maxmarket.local", "Shop 2, Matunga Circle, Matunga East", "Mumbai", "Legendary Mumbai farsan, pure ghee sweets, and festival savouries.", "https://images.unsplash.com/photo-1599785209707-a456fc1337bb?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-malabar-spice", "vendor-user-5", "Malabar Spice & Herb Co.", "George Varghese", "+91 98444 55667", "malabarspice@maxmarket.local", "Old Custom House Road, Fort", "Mumbai", "Directly traded single-origin spices, Tellicherry peppers, and natural spice mixes.", "https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-bandra-pottery", "vendor-user-6", "Bandra Artisan Potteries", "Siddharth Roy", "+91 98555 66778", "bandrapottery@maxmarket.local", "Chimbai Road, Bandra West", "Mumbai", "Wheel-thrown stoneware ceramics, planters, and functional table decor.", "https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-khadi-loom", "vendor-user-7", "Khadi & Handloom Weavers", "Pooja Trivedi", "+91 98666 77889", "khadiloom@maxmarket.local", "Colaba Causeway, Apollo Bandar", "Mumbai", "Handspun breathable khadi textiles, organic cotton apparel, and handcrafted journals.", "https://images.unsplash.com/photo-1607083206869-4c7672e72a8a?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-vedic-glow", "vendor-user-8", "Vedic Glow Naturals", "Dr. Shalini Kulkarni", "+91 98777 88990", "vedicglow@maxmarket.local", "Juhu Tara Road, Juhu", "Mumbai", "Ayurvedic plant-based skin remedies, botanical soaps, and cold-pressed elixirs.", "https://images.unsplash.com/photo-1608248597359-bb5b2f21618a?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-urban-greens", "vendor-user-9", "Urban Greens Nursery", "Suresh Nair", "+91 98888 99001", "urbangreens@maxmarket.local", "Sion-Trombay Road, Chembur", "Mumbai", "Air-purifying houseplants, organic potting blends, and natural pet essentials.", "https://images.unsplash.com/photo-1485955900006-10f4d324d411?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-zaveri-audio", "vendor-user-10", "Zaveri Sound & Gear", "Kunal Shah", "+91 98999 00112", "zaverisound@maxmarket.local", "Shop 9, Grant Road East", "Mumbai", "Vintage audio gear, monitors, retro speakers, and studio instruments.", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=400&q=80", "active")
+    ]
+    cursor.executemany("INSERT OR IGNORE INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_vendors)
 
-    # Seed Products if empty
-    cursor.execute("SELECT COUNT(*) FROM products")
-    if cursor.fetchone()[0] == 0:
-        seed_products = [
-            ("prod-1", "ven-green-basket", "cat-groceries", "Organic Alphonso Mangoes (1 Dozen)", "Seasonal Fruits", "Naturally ripened, sweet and aromatic GI-tagged Devgad Alphonso mangoes.", 650.00, 25, "box", "https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-2", "ven-green-basket", "cat-groceries", "Fresh Farm Spinach & Methi Bundle", "Greens", "Crisp morning-harvested green leafy vegetables, pesticide free.", 45.00, 50, "bundle", "https://images.unsplash.com/photo-1576045057995-568f588f82fb?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-3", "ven-green-basket", "cat-groceries", "Pure Cold-Pressed Groundnut Oil (1L)", "Oils & Ghee", "Traditional wooden cold-pressed unrefined groundnut cooking oil.", 240.00, 30, "L", "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-4", "ven-city-bakes", "cat-food", "Artisan Whole Wheat Sourdough Loaf", "Breads", "Slow fermented for 24 hours, chewy crust with soft airy crumb.", 120.00, 18, "piece", "https://images.unsplash.com/photo-1589367920969-ab8e050bbb04?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-5", "ven-city-bakes", "cat-dairy", "Fresh Malai Paneer (400g)", "Dairy", "Soft, melt-in-the-mouth cottage cheese crafted fresh every morning.", 160.00, 40, "pack", "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-6", "ven-city-bakes", "cat-food", "Belgian Dark Chocolate Brownies (Box of 4)", "Desserts", "Fudgy rich brownies baked with 70% dark Belgian cocoa.", 220.00, 20, "box", "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-7", "ven-apex-tech", "cat-electronics", "Pro Bass Wireless Earbuds ANC", "Audio", "Active noise cancellation, 32-hour battery life with crisp voice clarity.", 1499.00, 15, "piece", "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-8", "ven-apex-tech", "cat-electronics", "Braided 65W Fast Charging USB-C Cable", "Accessories", "Ultra durable nylon braided cable with high-speed data & power delivery.", 350.00, 45, "piece", "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=600&q=80", "active"),
-            ("prod-9", "ven-green-basket", "cat-groceries", "Organic Kashmiri Walnuts (500g)", "Dry Fruits", "Snow-white crunchy walnuts packed with healthy omega-3 oils.", 480.00, 22, "pack", "https://images.unsplash.com/photo-1585827552599-2d61b7b25022?auto=format&fit=crop&w=600&q=80", "active")
-        ]
-        cursor.executemany("INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_products)
+    # Seed Products across all 8 Categories (Insert or ignore)
+    seed_products = [
+        # Groceries
+        ("prod-1", "ven-green-basket", "cat-groceries", "Organic Alphonso Mangoes (1 Dozen)", "Seasonal Fruits", "Naturally ripened, sweet and aromatic GI-tagged Devgad Alphonso mangoes.", 650.00, 25, "box", "https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-2", "ven-green-basket", "cat-groceries", "Fresh Farm Spinach & Methi Bundle", "Greens", "Crisp morning-harvested green leafy vegetables, pesticide free.", 45.00, 50, "bundle", "https://images.unsplash.com/photo-1576045057995-568f588f82fb?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-3", "ven-green-basket", "cat-groceries", "Pure Cold-Pressed Groundnut Oil (1L)", "Oils & Ghee", "Traditional wooden cold-pressed unrefined groundnut cooking oil.", 240.00, 30, "L", "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-9", "ven-green-basket", "cat-groceries", "Organic Kashmiri Walnuts (500g)", "Dry Fruits", "Snow-white crunchy walnuts packed with healthy omega-3 oils.", 480.00, 22, "pack", "https://images.unsplash.com/photo-1585827552599-2d61b7b25022?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-g1", "ven-malabar-spice", "cat-groceries", "Whole Malabar Black Peppercorns (250g)", "Spices", "Hand-harvested sun-dried jumbo black peppercorns from Wayanad.", 195.00, 40, "pack", "https://images.unsplash.com/photo-1509358271058-acd22cc93898?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-g2", "ven-green-basket", "cat-groceries", "Royal Aromatic Basmati Rice (5kg)", "Grains", "Aged long-grain Dehradun basmati rice with distinctive floral aroma.", 520.00, 35, "bag", "https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=600&q=80", "active"),
 
-    # Seed Sample Vendor Request if empty
-    cursor.execute("SELECT COUNT(*) FROM vendor_requests")
-    if cursor.fetchone()[0] == 0:
-        cursor.execute("""
-            INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
-            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            "req-" + str(uuid.uuid4())[:8],
-            "Heritage Spice & Tea House",
-            "Ramesh Sharma",
-            "ramesh.spices@example.com",
-            "+91 99887 76655",
-            "Shop 18, Spice Guild Bazaar",
-            "Mumbai",
-            "We sell traditional hand-pounded spices, whole masala blends, and authentic single-origin Assam and Darjeeling teas.",
-            "pending"
-        ))
+        # Food & Bakery
+        ("prod-4", "ven-city-bakes", "cat-food", "Artisan Whole Wheat Sourdough Loaf", "Breads", "Slow fermented for 24 hours, chewy crust with soft airy crumb.", 120.00, 18, "piece", "https://images.unsplash.com/photo-1589367920969-ab8e050bbb04?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-6", "ven-city-bakes", "cat-food", "Belgian Dark Chocolate Brownies (Box of 4)", "Desserts", "Fudgy rich brownies baked with 70% dark Belgian cocoa.", 220.00, 20, "box", "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-f1", "ven-shree-krishna", "cat-food", "Authentic Silver-Coated Kaju Katli (500g)", "Traditional Sweets", "Rich cashew diamond fudge made in pure desi cow ghee.", 480.00, 30, "box", "https://images.unsplash.com/photo-1599785209707-a456fc1337bb?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-f2", "ven-shree-krishna", "cat-food", "Crispy Methi Farsan & Khakhra Assortment", "Savouries", "Roasted whole-wheat spiced khakhras and Gujarati farsan snacks.", 160.00, 45, "pack", "https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-f3", "ven-city-bakes", "cat-food", "Fresh Butter Croissants (Pack of 2)", "Bakery", "Flaky, golden Parisian croissants laminated with farm butter.", 150.00, 24, "pack", "https://images.unsplash.com/photo-1555507036-ab1f4038808a?auto=format&fit=crop&w=600&q=80", "active"),
 
-    # Seed Sample Order if empty
-    cursor.execute("SELECT COUNT(*) FROM orders")
-    if cursor.fetchone()[0] == 0:
-        sample_items = [
-            {"product_id": "prod-1", "name": "Organic Alphonso Mangoes (1 Dozen)", "price": 650.0, "quantity": 1, "unit": "box", "vendor_id": "ven-green-basket", "vendor_name": "Green Basket Organics"},
-            {"product_id": "prod-4", "name": "Artisan Whole Wheat Sourdough Loaf", "price": 120.0, "quantity": 2, "unit": "piece", "vendor_id": "ven-city-bakes", "vendor_name": "City Fresh Bakery & Dairy"}
-        ]
-        cursor.execute("""
-            INSERT INTO orders (id, customer_id, customer_name, customer_email, customer_phone, delivery_address, delivery_area, delivery_city, notes, payment_method, payment_status, order_status, total_amount, items_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-0101",
-            "demo-customer-1",
-            "Rahul Verma",
-            "rahul.verma@example.com",
-            "+91 98700 11223",
-            "Flat 402, Sunshine Apartments, MG Road",
+        # Dairy & Cold
+        ("prod-5", "ven-city-bakes", "cat-dairy", "Fresh Malai Paneer (400g)", "Dairy", "Soft, melt-in-the-mouth cottage cheese crafted fresh every morning.", 160.00, 40, "pack", "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-d1", "ven-city-bakes", "cat-dairy", "Farm Fresh A2 Gir Cow Milk (1L Bottle)", "Milk", "Pure unpasteurized single-estate A2 cow milk delivered chilled.", 85.00, 50, "bottle", "https://images.unsplash.com/photo-1550583724-b2692b85b150?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-d2", "ven-shree-krishna", "cat-dairy", "Traditional Cultured Cow Bilona Ghee (500ml)", "Ghee", "Aromatic golden ghee churned from curdled whole cow milk using wooden bilona.", 490.00, 30, "jar", "https://images.unsplash.com/photo-1589301760014-d929f3979dbc?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-d3", "ven-city-bakes", "cat-dairy", "Handcrafted Salted Table Butter (250g)", "Butter", "Small-batch cultured butter lightly salted with sea salt flakes.", 140.00, 35, "tub", "https://images.unsplash.com/photo-1589985270826-4b7bb135bc9d?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Fashion
+        ("prod-fa1", "ven-khadi-loom", "cat-fashion", "Handwoven Pure Khadi Cotton Kurta", "Ethnic Wear", "Lightweight breathable ivory handspun cotton kurta with wooden buttons.", 950.00, 20, "piece", "https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-fa2", "ven-khadi-loom", "cat-fashion", "Indigo Block-Print Cotton Dupatta", "Traditional", "Artisanal hand-block printed natural indigo scarf on soft mulmul cotton.", 450.00, 25, "piece", "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-fa3", "ven-khadi-loom", "cat-fashion", "Relaxed Fit Breathable Linen Shirt", "Casuals", "Eco-friendly natural flax linen shirt with spread collar and coconut shell buttons.", 1199.00, 15, "piece", "https://images.unsplash.com/photo-1596755094514-f87e34085b2c?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-fa4", "ven-khadi-loom", "cat-fashion", "Handcrafted Kolhapuri Leather Chappals", "Footwear", "Authentic vegetable-tanned genuine leather slippers with braided straps.", 899.00, 18, "pair", "https://images.unsplash.com/photo-1560769629-975ec94e6a86?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Electronics
+        ("prod-7", "ven-apex-tech", "cat-electronics", "Pro Bass Wireless Earbuds ANC", "Audio", "Active noise cancellation, 32-hour battery life with crisp voice clarity.", 1499.00, 15, "piece", "https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-8", "ven-apex-tech", "cat-electronics", "Braided 65W Fast Charging USB-C Cable", "Accessories", "Ultra durable nylon braided cable with high-speed data & power delivery.", 350.00, 45, "piece", "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-e1", "ven-apex-tech", "cat-electronics", "Magnetic Fast Wireless Power Bank 10000mAh", "Chargers", "Pocket-sized MagSafe compatible high-density power bank with LED display.", 1299.00, 20, "piece", "https://images.unsplash.com/photo-1609592424300-3330689b9d31?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-e2", "ven-zaveri-audio", "cat-electronics", "Vintage Retro Bluetooth Wooden Speaker 20W", "Audio", "Warm analog acoustic tuning with real walnut wood veneer and brass knobs.", 2199.00, 12, "piece", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-e3", "ven-zaveri-audio", "cat-electronics", "Noise-Isolating Studio Monitor Headphones", "Headphones", "Precision dynamic drivers, memory foam cushions, and detachable braided audio cord.", 2850.00, 10, "piece", "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Home & Living
+        ("prod-h1", "ven-bandra-pottery", "cat-home", "Handcrafted Terracotta Indoor Planter", "Planters", "Porous natural clay pot with hand-carved spiral ribs for optimal root aeration.", 320.00, 30, "piece", "https://images.unsplash.com/photo-1485955900006-10f4d324d411?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-h2", "ven-bandra-pottery", "cat-home", "Ceramic Pour-Over Coffee Dripper Set", "Kitchenware", "Glazed ceramic dripper cone with matching heat-resistant serving jug.", 680.00, 16, "set", "https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-h3", "ven-vedic-glow", "cat-home", "Pure Soy Wax Aromatherapy Candle (Lavender & Cedar)", "Home Fragrance", "Hand-poured non-toxic soy wax candle infused with calming natural essential oils.", 380.00, 28, "jar", "https://images.unsplash.com/photo-1603006905003-be475563bc59?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-h4", "ven-urban-greens", "cat-home", "Air-Purifying Snake Plant in Ceramic Pot", "Plants", "Resilient indoor Sansevieria plant that filters household air pollutants.", 420.00, 22, "pot", "https://images.unsplash.com/photo-1509423350716-97f9360b4e09?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Beauty & Ritual
+        ("prod-b1", "ven-vedic-glow", "cat-beauty", "Cold-Pressed Kumkumadi Facial Glow Oil (30ml)", "Skincare", "Precious Kashmiri saffron, sandalwood, and lotus stamens blended in goat milk oil.", 590.00, 25, "bottle", "https://images.unsplash.com/photo-1608248597359-bb5b2f21618a?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-b2", "ven-vedic-glow", "cat-beauty", "Organic Kasturi Haldi & Sandalwood Face Pack", "Face Care", "Aromatic wild turmeric powder that brightens and clears skin blemishes.", 280.00, 35, "jar", "https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-b3", "ven-vedic-glow", "cat-beauty", "Handmade Neem & Tea Tree Clarifying Soap", "Bath", "Cold-processed artisanal soap infused with fresh neem leaves and therapeutic tea tree oil.", 110.00, 50, "bar", "https://images.unsplash.com/photo-1607006310406-8e56037eb5ee?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-b4", "ven-vedic-glow", "cat-beauty", "Pure Damask Rosewater Facial Mist (100ml)", "Toner", "Steam-distilled Kannauj rose water for refreshing skin hydration and toning.", 240.00, 30, "bottle", "https://images.unsplash.com/photo-1567928805192-d35d641494b8?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Other Essentials
+        ("prod-o1", "ven-khadi-loom", "cat-other", "Handmade Cotton Rag Journal (Deckle Edge)", "Stationery", "Antique leather bound diary with recycled cotton rag deckle edge paper.", 350.00, 25, "book", "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-o2", "ven-urban-greens", "cat-other", "All-Natural Organic Catnip & Herbal Chew Toy", "Pet Care", "Dried catnip stuffed in unbleached jute pouch for safe playful felines.", 180.00, 30, "piece", "https://images.unsplash.com/photo-1548767797-d8c844163c4c?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-o3", "ven-bandra-pottery", "cat-other", "Eco-Friendly Bamboo Cutlery Travel Kit", "Lifestyle", "Reusable bamboo fork, spoon, knife, straw, and cleaning brush in canvas wrap.", 220.00, 40, "set", "https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=600&q=80", "active")
+    ]
+    cursor.executemany("INSERT OR IGNORE INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_products)
+
+    # Seed Sample Vendor Request
+    cursor.execute("""
+        INSERT OR IGNORE INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
+        VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        "req-heritage-spice",
+        "Heritage Spice & Tea House",
+        "Ramesh Sharma",
+        "ramesh.spices@example.com",
+        "+91 99887 76655",
+        "Shop 18, Spice Guild Bazaar",
+        "Mumbai",
+        "We sell traditional hand-pounded spices, whole masala blends, and authentic single-origin Assam and Darjeeling teas.",
+        "pending"
+    ))
+
+    # Seed Sample COD Orders for chatbot order tracking
+    sample_orders = [
+        (
+            "COD-20261124-7891",
+            "cust-pooja-1",
+            "Pooja Trivedi",
+            "pooja.t@example.com",
+            "9876543210",
+            "Flat 102, Silver Arch, 14th Road, Bandra West",
             "Bandra West",
             "Mumbai",
-            "Please call upon reaching the gate. Payment via cash.",
+            "Call before ringing bell. Keep exact cash ready.",
             "Cash on Delivery (COD)",
             "Pending (COD on arrival)",
-            "Pending",
-            890.0,
-            json.dumps(sample_items)
-        ))
+            "Out for Delivery",
+            1270.0,
+            json.dumps([
+                {"product_id": "prod-b1", "name": "Cold-Pressed Kumkumadi Facial Glow Oil (30ml)", "price": 590.0, "quantity": 1, "unit": "bottle", "vendor_name": "Vedic Glow Naturals"},
+                {"product_id": "prod-h2", "name": "Ceramic Pour-Over Coffee Dripper Set", "price": 680.0, "quantity": 1, "unit": "set", "vendor_name": "Bandra Artisan Potteries"}
+            ])
+        ),
+        (
+            "COD-20261124-3412",
+            "cust-rohan-2",
+            "Rohan Kapoor",
+            "rohan.k@example.com",
+            "9820011223",
+            "B-304, Palm Beach Heights, Cadell Road",
+            "Dadar West",
+            "Mumbai",
+            "Deliver after 5 PM please. Cash ready.",
+            "Cash on Delivery (COD)",
+            "Pending (COD on arrival)",
+            "Packed",
+            760.0,
+            json.dumps([
+                {"product_id": "prod-f1", "name": "Authentic Silver-Coated Kaju Katli (500g)", "price": 480.0, "quantity": 1, "unit": "box", "vendor_name": "Shree Krishna Sweets & Farsan"},
+                {"product_id": "prod-b2", "name": "Organic Kasturi Haldi & Sandalwood Face Pack", "price": 280.0, "quantity": 1, "unit": "jar", "vendor_name": "Vedic Glow Naturals"}
+            ])
+        ),
+        (
+            "ORD-MUM-8491",
+            "cust-vikram-3",
+            "Vikram Malhotra",
+            "vikram.m@example.com",
+            "9988776655",
+            "14/B Heritage Villa, Apollo Bunder, Colaba",
+            "Colaba",
+            "Mumbai",
+            "Gate security will direct you. Cash payment upon receipt.",
+            "Cash on Delivery (COD)",
+            "Pending (COD on arrival)",
+            "In Transit",
+            1849.0,
+            json.dumps([
+                {"product_id": "prod-7", "name": "Pro Bass Wireless Earbuds ANC", "price": 1499.0, "quantity": 1, "unit": "piece", "vendor_name": "Apex Tech & Audio"},
+                {"product_id": "prod-8", "name": "Braided 65W Fast Charging USB-C Cable", "price": 350.0, "quantity": 1, "unit": "piece", "vendor_name": "Apex Tech & Audio"}
+            ])
+        ),
+        (
+            "ORD-MUM-2034",
+            "cust-sneha-4",
+            "Sneha Nair",
+            "sneha.nair@example.com",
+            "9819009988",
+            "802 Sea View, Marine Drive, Churchgate",
+            "Churchgate",
+            "Mumbai",
+            "Delivered successfully. Customer paid ₹770 cash.",
+            "Cash on Delivery (COD)",
+            "Paid (Cash on Delivery collected)",
+            "Delivered",
+            770.0,
+            json.dumps([
+                {"product_id": "prod-1", "name": "Organic Alphonso Mangoes (1 Dozen)", "price": 650.0, "quantity": 1, "unit": "box", "vendor_name": "Green Basket Organics"},
+                {"product_id": "prod-4", "name": "Artisan Whole Wheat Sourdough Loaf", "price": 120.0, "quantity": 1, "unit": "piece", "vendor_name": "City Fresh Bakery & Dairy"}
+            ])
+        )
+    ]
+    cursor.executemany("""
+        INSERT OR IGNORE INTO orders (id, customer_id, customer_name, customer_email, customer_phone, delivery_address, delivery_area, delivery_city, notes, payment_method, payment_status, order_status, total_amount, items_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, sample_orders)
 
     conn.commit()
     conn.close()
@@ -1537,12 +1635,13 @@ def ai_chat():
         catalog_summary = "\n".join(cat_lines)
 
         order_info = ""
-        order_match = re.search(r"\b(ORD-[a-zA-Z0-9]+)\b", message, re.IGNORECASE) or re.search(r"\b(\d{10})\b", message)
+        order_match = re.search(r"\b((?:ORD|COD)-[a-zA-Z0-9\-]+)\b", message, re.IGNORECASE) or re.search(r"\b(\d{10})\b", message)
         if order_match:
             val = order_match.group(1)
             row = get_db().execute("SELECT * FROM orders WHERE id = ? OR customer_phone LIKE ? ORDER BY created_at DESC LIMIT 1", (val, f"%{val}%")).fetchone()
             if row:
-                order_info = f"Found order: ID {row['id']}, Status: {row['order_status']}, Amount: ₹{row['total_amount']}, Payment: {row['payment_status']}, Items: {row['items']}"
+                r_dict = dict(row)
+                order_info = f"Found order: ID {r_dict['id']}, Status: {r_dict.get('order_status')}, Amount: ₹{r_dict.get('total_amount')}, Payment: {r_dict.get('payment_status')}"
 
         gemini_reply = ai_service.chat_with_gemini(api_key, message, history, catalog_summary, order_info)
         if gemini_reply:
