@@ -36,7 +36,7 @@
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(options.body);
     }
-    const base = window.MAXMARKET_API_URL || 'http://localhost:5000/api';
+    const base = window.MAXMARKET_API_URL || (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:5000/api' : '/api');
     const url = endpoint.startsWith('http') ? endpoint : (base + endpoint);
     const res = await fetch(url, options);
     const data = await res.json().catch(() => ({}));
