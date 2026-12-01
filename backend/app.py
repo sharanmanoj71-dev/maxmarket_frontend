@@ -3,6 +3,10 @@ import sys
 import json
 import uuid
 import time
+import hmac
+import hashlib
+import secrets
+import smtplib
 import base64
 import sqlite3
 import datetime
@@ -11,6 +15,287 @@ from urllib.parse import quote_plus
 from flask import Flask, request, jsonify, send_from_directory, g
 from flask_cors import CORS
 import requests
+
+def _load_local_env():
+    """Load key=value pairs from .env in project root or backend/ if not already set."""
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    root_dir = os.path.dirname(backend_dir)
+    for env_path in (os.path.join(root_dir, ".env"), os.path.join(backend_dir, ".env")):
+        if not os.path.isfile(env_path):
+            continue
+        try:
+            with open(env_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip('"').strip("'")
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+        except Exception as e:
+            print(f"[ENV] Could not read {env_path}: {e}")
+
+
+_load_local_env()
+
+# --- OTP Generation & Delivery Helpers ---
+OTP_TTL_SECONDS = 5 * 60
+OTP_RESEND_COOLDOWN_SECONDS = 15
+OTP_MAX_ATTEMPTS = 5
+OTP_SECRET = os.getenv("OTP_SECRET") or os.getenv("SECRET_KEY") or "maxmarket-local-otp-secret"
+
+# Free Email OTP via Gmail SMTP (or any SMTP server)
+SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER")
+SMTP_PASS = os.getenv("SMTP_PASS")
+FROM_EMAIL = os.getenv("FROM_EMAIL") or SMTP_USER or "no-reply@maxmarket.com"
+OTP_CONSOLE_FALLBACK = os.getenv("OTP_CONSOLE_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+
+WHATSAPP_SENDER_NAME = os.getenv("WHATSAPP_SENDER_NAME", "Max Market")
+WHATSAPP_SENDER_PHONE = os.getenv("WHATSAPP_SENDER_PHONE", "+917892675046")
+
+# Official Meta WhatsApp Cloud API (recommended for sending from +917892675046 as "Max Market")
+META_WA_PHONE_NUMBER_ID = os.getenv("META_WA_PHONE_NUMBER_ID")
+META_WA_ACCESS_TOKEN = os.getenv("META_WA_ACCESS_TOKEN")
+META_WA_TEMPLATE_NAME = os.getenv("META_WA_TEMPLATE_NAME")
+META_WA_TEMPLATE_LANG = os.getenv("META_WA_TEMPLATE_LANG", "en_US")
+META_WA_API_VERSION = os.getenv("META_WA_API_VERSION", "v21.0")
+
+# Twilio WhatsApp Business Sender (alternative provider)
+TWILIO_SID = os.getenv("TWILIO_SID") or os.getenv("TWILIO_ACCOUNT_SID")
+TWILIO_TOKEN = os.getenv("TWILIO_TOKEN") or os.getenv("TWILIO_AUTH_TOKEN")
+TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM") or f"whatsapp:{WHATSAPP_SENDER_PHONE}"
+
+
+def _normalize_phone(raw_phone):
+    """Normalize a phone string into E.164 format (defaulting 10-digit numbers to +91)."""
+    if not raw_phone:
+        return None
+    cleaned = "".join(ch for ch in str(raw_phone).strip() if ch.isdigit() or ch == "+")
+    if not cleaned:
+        return None
+    if cleaned.startswith("+"):
+        digits = cleaned[1:]
+        if not digits.isdigit() or not (10 <= len(digits) <= 15):
+            return None
+        return "+" + digits
+    if not cleaned.isdigit():
+        return None
+    if len(cleaned) == 10:
+        return "+91" + cleaned
+    if 11 <= len(cleaned) <= 15:
+        return "+" + cleaned
+    return None
+
+
+def _generate_otp():
+    """Generate a cryptographically random 6-digit OTP code."""
+    return f"{secrets.randbelow(1000000):06d}"
+
+
+def _create_otp_token(email, phone, ttl_seconds=600):
+    """Issue a short-lived HMAC-signed token proving OTP verification for (email, phone)."""
+    payload = {
+        "email": (email or "").strip().lower(),
+        "phone": phone,
+        "exp": int(time.time()) + ttl_seconds,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
+    sig = hmac.new(OTP_SECRET.encode(), encoded.encode(), hashlib.sha256).hexdigest()
+    return f"{encoded}.{sig}"
+
+
+def _verify_otp_token(token, email, phone):
+    """Validate an HMAC-signed OTP verification token against expected email and phone."""
+    if not token or "." not in token:
+        return False
+    try:
+        encoded, sig = token.split(".", 1)
+        expected_sig = hmac.new(OTP_SECRET.encode(), encoded.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return False
+        payload = json.loads(base64.urlsafe_b64decode(encoded.encode()).decode())
+        if int(time.time()) > int(payload.get("exp", 0)):
+            return False
+        return (
+            payload.get("email") == (email or "").strip().lower()
+            and payload.get("phone") == phone
+        )
+    except Exception:
+        return False
+
+
+def _send_smtp_email(to_email, subject, body_text):
+    """Send a UTF-8 plain-text email via configured SMTP; returns (sent_bool, error_or_none)."""
+    if not SMTP_USER or not SMTP_PASS or not to_email:
+        return False, "SMTP credentials or recipient missing"
+    from email.mime.text import MIMEText
+    msg = MIMEText(body_text, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = f"{WHATSAPP_SENDER_NAME} <{FROM_EMAIL}>"
+    msg["To"] = to_email
+    try:
+        if SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                server.login(SMTP_USER, SMTP_PASS)
+                server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
+        else:
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                server.starttls()
+                server.login(SMTP_USER, SMTP_PASS)
+                server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+
+def _send_email_otp(to_email, to_phone, code):
+    """Send 6-digit OTP via Gmail/SMTP when SMTP_USER and SMTP_PASS are configured."""
+    if not SMTP_USER or not SMTP_PASS:
+        return None
+    body = (
+        f"Hello,\n\n"
+        f"Your {WHATSAPP_SENDER_NAME} verification OTP for phone {to_phone} is: {code}\n\n"
+        f"This code expires in 5 minutes. Do not share it with anyone.\n\n"
+        f"— {WHATSAPP_SENDER_NAME}"
+    )
+    ok, err = _send_smtp_email(to_email, f"{WHATSAPP_SENDER_NAME} — Your Verification OTP ({code})", body)
+    if ok:
+        print(f"[EMAIL OTP] Sent OTP to {to_email} (for phone {to_phone})", flush=True)
+        return "email_smtp", True, None
+    print(f"[EMAIL OTP] Failed to send to {to_email}: {err}", flush=True)
+    return "email_smtp", False, f"Email OTP delivery failed: {err}"
+
+
+def _send_order_confirmation_email(to_email, order_id, customer_name, customer_phone, delivery_address, delivery_area, delivery_city, items, total_amount):
+    """Send an Order Confirmed email receipt for a Cash on Delivery order."""
+    if not to_email or "@" not in to_email:
+        return False
+    lines = []
+    for item in items:
+        qty = item.get("quantity", 1)
+        unit = item.get("unit", "piece")
+        sub = float(item.get("subtotal", 0.0))
+        lines.append(f"  • {item.get('name')} × {qty} ({unit}) — ₹{sub:.2f}")
+    items_block = "\n".join(lines) if lines else "  • Marketplace items"
+    address_parts = [p for p in [delivery_address, delivery_area, delivery_city] if p]
+    full_addr = ", ".join(address_parts)
+    body = (
+        f"Hi {customer_name},\n\n"
+        f"Your order on {WHATSAPP_SENDER_NAME} is CONFIRMED!\n\n"
+        f"Order ID: {order_id}\n"
+        f"Payment Method: Cash on Delivery (COD)\n"
+        f"Total Payable on Delivery: ₹{total_amount:.2f}\n\n"
+        f"Items Ordered:\n{items_block}\n\n"
+        f"Delivery Address:\n  {full_addr}\n"
+        f"Contact Phone: {customer_phone}\n\n"
+        f"Our local partner shop has received your order. Please keep ₹{total_amount:.2f} cash ready upon arrival.\n\n"
+        f"Thank you for shopping local with {WHATSAPP_SENDER_NAME}!"
+    )
+    ok, err = _send_smtp_email(to_email, f"{WHATSAPP_SENDER_NAME} — Order Confirmed ({order_id})", body)
+    if ok:
+        print(f"[ORDER EMAIL] Confirmation sent to {to_email} for {order_id}", flush=True)
+    else:
+        print(f"[ORDER EMAIL] Not sent to {to_email} for {order_id}: {err}", flush=True)
+    return ok
+
+
+def _send_whatsapp_otp(to_phone, code):
+    """Send OTP via official WhatsApp Business API (Meta Cloud API or Twilio) from Max Market (+917892675046)."""
+    message_text = (
+        f"*{WHATSAPP_SENDER_NAME}*\n"
+        f"Your verification OTP is *{code}*.\n"
+        f"Valid for 5 minutes. Do not share this code with anyone."
+    )
+
+    if META_WA_PHONE_NUMBER_ID and META_WA_ACCESS_TOKEN:
+        url = f"https://graph.facebook.com/{META_WA_API_VERSION}/{META_WA_PHONE_NUMBER_ID}/messages"
+        headers = {
+            "Authorization": f"Bearer {META_WA_ACCESS_TOKEN}",
+            "Content-Type": "application/json",
+        }
+        to_digits = to_phone.lstrip("+")
+        if META_WA_TEMPLATE_NAME:
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": to_digits,
+                "type": "template",
+                "template": {
+                    "name": META_WA_TEMPLATE_NAME,
+                    "language": {"code": META_WA_TEMPLATE_LANG},
+                    "components": [
+                        {
+                            "type": "body",
+                            "parameters": [{"type": "text", "text": code}],
+                        }
+                    ],
+                },
+            }
+        else:
+            payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": to_digits,
+                "type": "text",
+                "text": {"preview_url": False, "body": message_text},
+            }
+        try:
+            res = requests.post(url, headers=headers, json=payload, timeout=10)
+            if 200 <= res.status_code < 300:
+                print(f"[META WHATSAPP] Sent OTP from {WHATSAPP_SENDER_NAME} ({WHATSAPP_SENDER_PHONE}) to {to_phone}")
+                return "meta_whatsapp", True, None
+            err_detail = res.json().get("error", {}).get("message", res.text)
+            print(f"[META WHATSAPP] Error {res.status_code}: {err_detail}")
+            return "meta_whatsapp", False, f"WhatsApp delivery failed: {err_detail}"
+        except Exception as e:
+            print(f"[META WHATSAPP] Request failed: {e}")
+            return "meta_whatsapp", False, f"WhatsApp delivery error: {e}"
+
+    if TWILIO_SID and TWILIO_TOKEN:
+        wa_from = TWILIO_WHATSAPP_FROM if TWILIO_WHATSAPP_FROM.startswith("whatsapp:") else f"whatsapp:{TWILIO_WHATSAPP_FROM}"
+        try:
+            res = requests.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_SID}/Messages.json",
+                auth=(TWILIO_SID, TWILIO_TOKEN),
+                data={
+                    "From": wa_from,
+                    "To": f"whatsapp:{to_phone}",
+                    "Body": message_text,
+                },
+                timeout=10,
+            )
+            if 200 <= res.status_code < 300:
+                print(f"[TWILIO WHATSAPP] Sent OTP from {wa_from} to {to_phone}")
+                return "twilio_whatsapp", True, None
+            err_detail = res.json().get("message", res.text)
+            print(f"[TWILIO WHATSAPP] Error {res.status_code}: {err_detail}")
+            return "twilio_whatsapp", False, f"WhatsApp delivery failed: {err_detail}"
+        except Exception as e:
+            print(f"[TWILIO WHATSAPP] Request failed: {e}")
+            return "twilio_whatsapp", False, f"WhatsApp delivery error: {e}"
+
+    return "unconfigured", False, (
+        f"WhatsApp Business API is not configured for {WHATSAPP_SENDER_NAME} ({WHATSAPP_SENDER_PHONE})."
+    )
+
+
+def _deliver_otp(to_email, to_phone, code):
+    """Deliver OTP via Gmail SMTP first, then WhatsApp Business API if configured, then optional server console."""
+    email_res = _send_email_otp(to_email, to_phone, code)
+    if email_res is not None:
+        return email_res
+    if (META_WA_PHONE_NUMBER_ID and META_WA_ACCESS_TOKEN) or (TWILIO_SID and TWILIO_TOKEN):
+        return _send_whatsapp_otp(to_phone, code)
+    if OTP_CONSOLE_FALLBACK:
+        print(f"[OTP SERVER LOG] Email: {to_email} | Phone: {to_phone} | Code: {code} (valid 5 min)", flush=True)
+        return "server_console", True, None
+    return "unconfigured", False, (
+        "Email OTP is not configured yet. Add SMTP_USER and SMTP_PASS (Gmail App Password) to .env, "
+        "or set OTP_CONSOLE_FALLBACK=true in .env for local terminal-only OTP testing."
+    )
 
 try:
     import jwt
@@ -71,7 +356,7 @@ ADMIN_EMAIL = "vsssteam05@gmail.com"
 
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE_PATH)
+        g.db = sqlite3.connect(DATABASE_PATH, timeout=15)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
@@ -83,7 +368,7 @@ def close_db(exception):
         db.close()
 
 def init_db():
-    conn = sqlite3.connect(DATABASE_PATH)
+    conn = sqlite3.connect(DATABASE_PATH, timeout=15)
     cursor = conn.cursor()
     cursor.executescript("""
     CREATE TABLE IF NOT EXISTS categories (
@@ -192,6 +477,7 @@ def init_db():
     # Migrations for existing tables
     for col_sql in [
         "ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT",
+        "ALTER TABLE users ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE users ADD COLUMN address TEXT",
         "ALTER TABLE users ADD COLUMN vehicle_type TEXT",
         "ALTER TABLE users ADD COLUMN vehicle_number TEXT",
@@ -464,6 +750,27 @@ def init_db():
         "pending"
     ))
 
+    # Create OTP table & migrate columns safely using the active cursor
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS phone_otps (
+            phone TEXT NOT NULL,
+            email TEXT NOT NULL,
+            code TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (phone, email)
+        )
+    """)
+    try:
+        cursor.execute("ALTER TABLE phone_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
+    try:
+        cursor.execute("ALTER TABLE phone_otps ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
+
     # Seed Sample COD Orders for Moodbidri & Mangaluru
     sample_orders = [
         (
@@ -633,6 +940,16 @@ def fetch_google_public_certs():
         print("Warning: could not fetch Google public certs:", e)
     return GOOGLE_CERTS_CACHE.get("keys", {})
 
+def _extract_firebase_claims(payload):
+    return {
+        "uid": payload.get("sub") or payload.get("user_id"),
+        "email": payload.get("email", ""),
+        "name": payload.get("name", ""),
+        "picture": payload.get("picture", ""),
+        "phone_number": payload.get("phone_number", ""),
+    }
+
+
 def verify_firebase_id_token(id_token):
     if not id_token:
         return None
@@ -687,12 +1004,7 @@ def verify_firebase_id_token(id_token):
         try:
             payload = json.loads(requests.get(f"https://oauth2.googleapis.com/tokeninfo?id_token={id_token}").text)
             if "sub" in payload:
-                return {
-                    "uid": payload.get("sub"),
-                    "email": payload.get("email", ""),
-                    "name": payload.get("name", ""),
-                    "picture": payload.get("picture", "")
-                }
+                return _extract_firebase_claims(payload)
         except Exception:
             pass
         return None
@@ -711,29 +1023,14 @@ def verify_firebase_id_token(id_token):
                 audience=FIREBASE_PROJECT_ID,
                 issuer=f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}"
             )
-            return {
-                "uid": decoded.get("sub") or decoded.get("user_id"),
-                "email": decoded.get("email", ""),
-                "name": decoded.get("name", ""),
-                "picture": decoded.get("picture", "")
-            }
+            return _extract_firebase_claims(decoded)
         else:
             decoded = jwt.decode(id_token, options={"verify_signature": False})
-            return {
-                "uid": decoded.get("sub") or decoded.get("user_id"),
-                "email": decoded.get("email", ""),
-                "name": decoded.get("name", ""),
-                "picture": decoded.get("picture", "")
-            }
-    except Exception as err:
+            return _extract_firebase_claims(decoded)
+    except Exception:
         try:
             decoded = jwt.decode(id_token, options={"verify_signature": False})
-            return {
-                "uid": decoded.get("sub") or decoded.get("user_id"),
-                "email": decoded.get("email", ""),
-                "name": decoded.get("name", ""),
-                "picture": decoded.get("picture", "")
-            }
+            return _extract_firebase_claims(decoded)
         except Exception:
             return None
 
@@ -889,7 +1186,14 @@ def auth_verify_token():
     db = get_db()
     uid = user_info["uid"]
     email = (user_info.get("email") or "").strip().lower()
-    
+    firebase_phone = _normalize_phone(user_info.get("phone_number"))
+    raw_phone = data.get("phone")
+    norm_phone = _normalize_phone(raw_phone) if raw_phone else None
+    otp_token = (data.get("otp_token") or "").strip()
+    token_phone_ok = bool(norm_phone and otp_token and _verify_otp_token(otp_token, email, norm_phone))
+    verified_phone = firebase_phone or (norm_phone if token_phone_ok else None)
+    phone_verified_now = bool(verified_phone)
+
     # Check if this user owns an active vendor shop
     vendor_row = db.execute(
         "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
@@ -906,19 +1210,39 @@ def auth_verify_token():
         role = "admin"
     elif vendor_row:
         role = "vendor"
-        
+
     row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
     if not row:
         db.execute("""
-            INSERT INTO users (id, email, full_name, avatar_url, role)
-            VALUES (?, ?, ?, ?, ?)
-        """, (uid, email, user_info.get("name") or "", user_info.get("picture") or "", role))
+            INSERT INTO users (id, email, full_name, phone, phone_verified, avatar_url, role)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            uid,
+            email,
+            user_info.get("name") or "",
+            verified_phone,
+            1 if phone_verified_now else 0,
+            user_info.get("picture") or "",
+            role
+        ))
         db.commit()
         row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
     else:
+        updates = []
+        params = []
         if role != row["role"]:
-            db.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
+            updates.append("role = ?")
+            params.append(role)
+        if phone_verified_now:
+            updates.append("phone = ?")
+            params.append(verified_phone)
+            updates.append("phone_verified = 1")
+            updates.append("updated_at = datetime('now')")
+        if updates:
+            params.append(uid)
+            db.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
             db.commit()
+            row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
     row_dict = dict(row) if row else {}
     return jsonify({
@@ -927,6 +1251,7 @@ def auth_verify_token():
             "email": email,
             "full_name": row_dict.get("full_name") or user_info.get("name") or "",
             "phone": row_dict.get("phone") or "",
+            "phone_verified": bool(row_dict.get("phone_verified")),
             "role": role,
             "address": row_dict.get("address") or "",
             "area": row_dict.get("area") or "",
@@ -942,6 +1267,184 @@ def auth_verify_token():
             "app_role": role
         }
     })
+
+
+@app.route("/api/auth/check-phone", methods=["POST"])
+def check_phone_eligibility():
+    """Pre-flight validation before sending a Firebase Phone Auth SMS OTP."""
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    norm_phone = _normalize_phone(data.get("phone"))
+    purpose = (data.get("purpose") or "auth").strip().lower()
+
+    if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
+        return jsonify({"error": "Please enter a valid email address."}), 400
+    if not norm_phone:
+        return jsonify({"error": "Please enter a valid phone number (e.g. +91 98765 43210 or 10-digit mobile)."}), 400
+
+    db = get_db()
+    existing_user = db.execute(
+        "SELECT id, phone, phone_verified FROM users WHERE lower(email) = ?",
+        (email,)
+    ).fetchone()
+    if existing_user and existing_user["phone_verified"] and existing_user["phone"]:
+        registered_phone = _normalize_phone(existing_user["phone"])
+        if registered_phone and registered_phone != norm_phone:
+            return jsonify({
+                "error": "Phone number does not match the verified phone number registered to this email."
+            }), 403
+
+    if purpose == "signup":
+        phone_owner = db.execute(
+            "SELECT email FROM users WHERE phone = ? AND phone_verified = 1 AND lower(email) != ?",
+            (norm_phone, email)
+        ).fetchone()
+        if phone_owner:
+            return jsonify({
+                "error": "This phone number is already registered with another account. Please sign in instead."
+            }), 409
+
+    return jsonify({"ok": True, "phone": norm_phone}), 200
+
+
+# --- Phone OTP Authentication Endpoints ---
+@app.route("/api/auth/request-otp", methods=["POST"])
+def request_otp():
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    norm_phone = _normalize_phone(data.get("phone"))
+    purpose = (data.get("purpose") or "auth").strip().lower()
+
+    if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
+        return jsonify({"error": "Please enter a valid email address."}), 400
+    if not norm_phone:
+        return jsonify({"error": "Please enter a valid WhatsApp phone number (e.g. +91 98765 43210 or 10-digit mobile)."}), 400
+
+    db = get_db()
+
+    # Prevent claiming another user's verified phone number or logging in with a mismatched phone
+    existing_user = db.execute(
+        "SELECT id, phone, phone_verified FROM users WHERE lower(email) = ?",
+        (email,)
+    ).fetchone()
+    if existing_user and existing_user["phone_verified"] and existing_user["phone"]:
+        registered_phone = _normalize_phone(existing_user["phone"])
+        if registered_phone and registered_phone != norm_phone:
+            return jsonify({
+                "error": "Phone number does not match the verified WhatsApp number registered to this email."
+            }), 403
+
+    if purpose == "signup":
+        phone_owner = db.execute(
+            "SELECT email FROM users WHERE phone = ? AND phone_verified = 1 AND lower(email) != ?",
+            (norm_phone, email)
+        ).fetchone()
+        if phone_owner:
+            return jsonify({
+                "error": "This WhatsApp number is already registered with another account. Please sign in instead."
+            }), 409
+
+    now = int(time.time())
+    existing_otp = db.execute(
+        "SELECT created_at, expires_at FROM phone_otps WHERE phone = ? AND email = ?",
+        (norm_phone, email)
+    ).fetchone()
+    if existing_otp and existing_otp["created_at"] and existing_otp["expires_at"] > now:
+        elapsed = now - int(existing_otp["created_at"])
+        if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+            wait_sec = OTP_RESEND_COOLDOWN_SECONDS - elapsed
+            return jsonify({
+                "error": f"Please wait {wait_sec}s before requesting another OTP.",
+                "retry_after": wait_sec
+            }), 429
+
+    code = _generate_otp()
+    expires = now + OTP_TTL_SECONDS
+
+    if app.config.get("TESTING"):
+        delivery_mode, sent, err_msg = ("test_mode", True, None)
+    else:
+        delivery_mode, sent, err_msg = _deliver_otp(email, norm_phone, code)
+
+    if not sent:
+        return jsonify({"error": err_msg}), 503
+
+    db.execute(
+        """
+        INSERT OR REPLACE INTO phone_otps (phone, email, code, attempts, expires_at, created_at)
+        VALUES (?, ?, ?, 0, ?, ?)
+        """,
+        (norm_phone, email, code, expires, now)
+    )
+    db.commit()
+
+    if delivery_mode == "email_smtp":
+        msg_text = f"6-digit OTP sent to {email} for phone {norm_phone}."
+    elif delivery_mode == "server_console":
+        msg_text = "OTP generated (check your local server terminal log)."
+    else:
+        msg_text = f"OTP sent on WhatsApp from {WHATSAPP_SENDER_NAME} ({WHATSAPP_SENDER_PHONE}) to {norm_phone}."
+
+    return jsonify({
+        "msg": msg_text,
+        "phone": norm_phone,
+        "expires_in": OTP_TTL_SECONDS,
+        "cooldown": OTP_RESEND_COOLDOWN_SECONDS,
+        "delivery_mode": delivery_mode
+    }), 200
+
+
+@app.route("/api/auth/verify-otp", methods=["POST"])
+def verify_otp():
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    norm_phone = _normalize_phone(data.get("phone"))
+    code = (data.get("code") or "").strip()
+
+    if not email or not norm_phone:
+        return jsonify({"error": "Valid email and phone number are required."}), 400
+    if not code or not code.isdigit() or len(code) != 6:
+        return jsonify({"error": "Please enter the 6-digit OTP code."}), 400
+
+    db = get_db()
+    row = db.execute(
+        "SELECT code, attempts, expires_at FROM phone_otps WHERE phone = ? AND email = ?",
+        (norm_phone, email)
+    ).fetchone()
+    if not row:
+        return jsonify({"error": "No active OTP found for this email and phone. Please send a new OTP."}), 404
+
+    now = int(time.time())
+    if now > int(row["expires_at"]):
+        db.execute("DELETE FROM phone_otps WHERE phone = ? AND email = ?", (norm_phone, email))
+        db.commit()
+        return jsonify({"error": "OTP has expired. Please request a new OTP."}), 410
+
+    if not hmac.compare_digest(code, str(row["code"])):
+        next_attempts = int(row["attempts"] or 0) + 1
+        if next_attempts >= OTP_MAX_ATTEMPTS:
+            db.execute("DELETE FROM phone_otps WHERE phone = ? AND email = ?", (norm_phone, email))
+            db.commit()
+            return jsonify({"error": "Too many incorrect OTP attempts. Please request a new OTP."}), 429
+        db.execute(
+            "UPDATE phone_otps SET attempts = ? WHERE phone = ? AND email = ?",
+            (next_attempts, norm_phone, email)
+        )
+        db.commit()
+        remaining = OTP_MAX_ATTEMPTS - next_attempts
+        return jsonify({"error": f"Invalid OTP. {remaining} attempt(s) remaining."}), 401
+
+    db.execute("DELETE FROM phone_otps WHERE phone = ? AND email = ?", (norm_phone, email))
+    db.commit()
+
+    otp_token = _create_otp_token(email, norm_phone)
+    return jsonify({
+        "verified": True,
+        "msg": "Phone OTP verified successfully.",
+        "phone": norm_phone,
+        "otp_token": otp_token
+    }), 200
+
 
 @app.route("/api/auth/login-admin", methods=["POST"])
 def admin_direct_login():
@@ -1882,7 +2385,7 @@ def handle_orders():
 
         user = get_current_user_from_request()
         customer_id = user["uid"] if user else None
-        customer_email = (user.get("email") if user else data.get("customer_email") or "")
+        customer_email = (data.get("customer_email") or data.get("email") or (user.get("email") if user else "") or "").strip().lower()
 
         # Geofence check on delivery coordinates
         delivery_lat = data.get("delivery_latitude") if data.get("delivery_latitude") is not None else data.get("latitude")
@@ -1918,7 +2421,7 @@ def handle_orders():
         final_total = round(max(0.0, subtotal_amount - discount_amount), 2)
 
         order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
-        
+
         db.execute("""
             INSERT INTO orders (
                 id, customer_id, customer_name, customer_email, customer_phone,
@@ -1935,6 +2438,14 @@ def handle_orders():
         ))
         db.commit()
 
+        confirmation_email_sent = False
+        if customer_email and not app.config.get("TESTING"):
+            confirmation_email_sent = _send_order_confirmation_email(
+                customer_email, order_id, customer_name, customer_phone,
+                delivery_address, delivery_area, delivery_city,
+                verified_items, final_total
+            )
+
         return jsonify({
             "message": "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival.",
             "order_id": order_id,
@@ -1944,6 +2455,8 @@ def handle_orders():
             "coupon_code": coupon_code or None,
             "total_amount": final_total,
             "order_status": "Pending",
+            "customer_email": customer_email,
+            "confirmation_email_sent": confirmation_email_sent,
             "items": verified_items
         }), 201
 

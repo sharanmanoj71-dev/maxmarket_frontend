@@ -147,6 +147,10 @@
       };
     });
 
+    const profileEmail = currentUserProfile?.email || firebaseUser?.email || '';
+    if (profileEmail && $('#codCustomerEmail') && !$('#codCustomerEmail').value) {
+      $('#codCustomerEmail').value = profileEmail;
+    }
     if (currentUserProfile) {
       if (!$('#codCustomerName').value) $('#codCustomerName').value = currentUserProfile.full_name || '';
       if (!$('#codCustomerPhone').value) $('#codCustomerPhone').value = currentUserProfile.phone || '';
@@ -380,6 +384,221 @@
     } catch {}
   }
 
+  let verifiedOtpState = null;
+
+  function normalizePhoneClient(raw) {
+    if (!raw) return null;
+    const cleaned = String(raw).trim().replace(/[^\d+]/g, '');
+    if (!cleaned) return null;
+    if (cleaned.startsWith('+')) {
+      const digits = cleaned.slice(1);
+      return /^\d{10,15}$/.test(digits) ? ('+' + digits) : null;
+    }
+    if (/^\d{10}$/.test(cleaned)) return '+91' + cleaned;
+    if (/^\d{11,15}$/.test(cleaned)) return '+' + cleaned;
+    return null;
+  }
+
+  function createOtpController(cfg) {
+    let cooldownTimer = null;
+    let pendingAction = null;
+
+    const el = key => $(cfg[key]);
+
+    function reset() {
+      if (verifiedOtpState && verifiedOtpState.mode === cfg.mode) {
+        verifiedOtpState = null;
+      }
+      pendingAction = null;
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+      const sendBtn = el('sendBtn');
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = 'Send OTP';
+      }
+      const verifyBtn = el('verifyBtn');
+      if (verifyBtn) verifyBtn.textContent = 'Verify OTP';
+      el('otpBox')?.classList.add('hidden');
+      el('verifiedBadge')?.classList.add('hidden');
+      if (el('codeInput')) el('codeInput').value = '';
+    }
+
+    function startCooldown(seconds = 15) {
+      const sendBtn = el('sendBtn');
+      if (!sendBtn) return;
+      clearInterval(cooldownTimer);
+      let remaining = Math.max(1, Number(seconds) || 15);
+      sendBtn.disabled = true;
+      sendBtn.textContent = `Resend (${remaining}s)`;
+      cooldownTimer = setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          clearInterval(cooldownTimer);
+          cooldownTimer = null;
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'Resend OTP';
+        } else {
+          sendBtn.textContent = `Resend (${remaining}s)`;
+        }
+      }, 1000);
+    }
+
+    async function requestOtp(autoAction = null) {
+      const email = (el('emailInput')?.value || '').trim().toLowerCase();
+      const normPhone = normalizePhoneClient(el('phoneInput')?.value || '');
+      const password = el('passwordInput')?.value || '';
+
+      if (!email || !email.includes('@')) {
+        authMessage('Please enter a valid email address.', true);
+        return false;
+      }
+      if (autoAction && (!password || password.length < 6)) {
+        authMessage('Password must be at least 6 characters.', true);
+        return false;
+      }
+      if (!normPhone) {
+        authMessage('Please enter a valid 10-digit or E.164 phone number (e.g. +91 98765 43210).', true);
+        return false;
+      }
+
+      try {
+        authMessage('Sending 6-digit OTP to ' + email + '…');
+        const res = await window.mmApiFetch('/auth/request-otp', {
+          method: 'POST',
+          body: { email, phone: normPhone, purpose: cfg.mode }
+        });
+        verifiedOtpState = null;
+        pendingAction = autoAction;
+        el('verifiedBadge')?.classList.add('hidden');
+        el('otpBox')?.classList.remove('hidden');
+        if (el('phoneLabel')) el('phoneLabel').textContent = res.phone || normPhone;
+        if (el('verifyBtn')) {
+          el('verifyBtn').textContent = cfg.mode === 'signup' ? 'Verify & Create account' : 'Verify & Sign in';
+        }
+        startCooldown(res.cooldown || 15);
+        authMessage(res.msg || ('OTP sent to ' + email + '. Enter the 6-digit code below.'));
+        el('codeInput')?.focus();
+        return true;
+      } catch (e) {
+        authMessage(e.message || String(e), true);
+        return false;
+      }
+    }
+
+    async function verifyOtp() {
+      const email = (el('emailInput')?.value || '').trim().toLowerCase();
+      const normPhone = normalizePhoneClient(el('phoneInput')?.value || '');
+      const code = (el('codeInput')?.value || '').trim();
+
+      if (!email || !normPhone) throw new Error('Please enter your email and phone number.');
+      if (!/^\d{6}$/.test(code)) throw new Error('Please enter the 6-digit OTP code.');
+
+      authMessage('Verifying OTP…');
+      const res = await window.mmApiFetch('/auth/verify-otp', {
+        method: 'POST',
+        body: { email, phone: normPhone, code }
+      });
+
+      verifiedOtpState = {
+        mode: cfg.mode,
+        email,
+        phone: res.phone || normPhone,
+        otpToken: res.otp_token
+      };
+
+      el('otpBox')?.classList.add('hidden');
+      const badge = el('verifiedBadge');
+      if (badge) {
+        badge.textContent = `✓ OTP verified for ${verifiedOtpState.phone}`;
+        badge.classList.remove('hidden');
+      }
+      return verifiedOtpState;
+    }
+
+    async function ensureVerified(onComplete) {
+      const email = (el('emailInput')?.value || '').trim().toLowerCase();
+      const normPhone = normalizePhoneClient(el('phoneInput')?.value || '');
+      if (!email || !email.includes('@')) {
+        authMessage('Please enter a valid email address.', true);
+        return false;
+      }
+      if (!normPhone) {
+        authMessage('Please enter a valid phone number.', true);
+        return false;
+      }
+
+      const alreadyVerified = Boolean(
+        verifiedOtpState &&
+        verifiedOtpState.email === email &&
+        verifiedOtpState.phone === normPhone &&
+        verifiedOtpState.otpToken
+      );
+
+      if (!alreadyVerified) {
+        const otpVisible = !el('otpBox')?.classList.contains('hidden');
+        const typedCode = (el('codeInput')?.value || '').trim();
+        if (otpVisible && /^\d{6}$/.test(typedCode)) {
+          try {
+            await verifyOtp();
+          } catch (e) {
+            authMessage(e.message || String(e), true);
+            return false;
+          }
+        } else {
+          await requestOtp(onComplete);
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (el('sendBtn')) el('sendBtn').onclick = () => requestOtp(pendingAction);
+    if (el('verifyBtn')) {
+      el('verifyBtn').onclick = async () => {
+        try {
+          await verifyOtp();
+          if (typeof pendingAction === 'function') {
+            await pendingAction();
+          } else {
+            authMessage('OTP verified! Click the submit button below to complete.');
+          }
+        } catch (e) {
+          authMessage(e.message || String(e), true);
+        }
+      };
+    }
+    el('emailInput')?.addEventListener('input', () => {
+      const email = (el('emailInput')?.value || '').trim().toLowerCase();
+      if (verifiedOtpState && verifiedOtpState.mode === cfg.mode && verifiedOtpState.email !== email) {
+        reset();
+      }
+    });
+    el('phoneInput')?.addEventListener('input', () => {
+      const norm = normalizePhoneClient(el('phoneInput')?.value || '');
+      if (verifiedOtpState && verifiedOtpState.mode === cfg.mode && verifiedOtpState.phone !== norm) {
+        reset();
+      }
+    });
+    el('codeInput')?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        el('verifyBtn')?.click();
+      }
+    });
+
+    return { reset, ensureVerified };
+  }
+
+  let loginOtpCtrl = null;
+  let signupOtpCtrl = null;
+
+  function resetAllOtpStates() {
+    verifiedOtpState = null;
+    loginOtpCtrl?.reset();
+    signupOtpCtrl?.reset();
+  }
+
   async function syncBackendSession(user) {
     if (!user) {
       currentUserProfile = null;
@@ -388,14 +607,24 @@
     }
     try {
       const idToken = await user.getIdToken();
+      const payload = { id_token: idToken };
+      const userEmail = (user.email || '').trim().toLowerCase();
+      if (verifiedOtpState && verifiedOtpState.email === userEmail && verifiedOtpState.otpToken) {
+        payload.phone = verifiedOtpState.phone;
+        payload.otp_token = verifiedOtpState.otpToken;
+      }
       const res = await window.mmApiFetch('/auth/verify-token', {
         method: 'POST',
-        body: { id_token: idToken }
+        body: payload
       });
       currentUserProfile = res.user || {};
+      if (payload.otp_token && currentUserProfile.phone_verified) {
+        verifiedOtpState = null;
+      }
       if ($('#customerWelcome')) $('#customerWelcome').textContent = 'Signed in as ' + (currentUserProfile.email || user.email || 'User');
       if ($('#customerNameInput')) $('#customerNameInput').value = currentUserProfile.full_name || user.displayName || '';
       if ($('#customerPhoneInput')) $('#customerPhoneInput').value = currentUserProfile.phone || '';
+      $('#profilePhoneVerifiedBadge')?.classList.toggle('hidden', !currentUserProfile.phone_verified);
       if (currentUserProfile.area) {
         area = currentUserProfile.area;
         localStorage.setItem('mm-area', area);
@@ -445,16 +674,17 @@
 
   async function handleCustomerLogin(promise) {
     try {
-      authMessage('Signing in with Firebase…');
+      authMessage('Completing sign in with Firebase…');
       const credential = await promise;
       firebaseUser = credential.user;
       await syncBackendSession(firebaseUser);
       await loadSavedProducts();
+      resetAllOtpStates();
       $('#signedOutPanel')?.classList.add('hidden');
       $('#signedInPanel')?.classList.remove('hidden');
       if ($('#profileHeading')) $('#profileHeading').textContent = 'My Profile';
       authMessage('');
-      toast('Signed in successfully with Firebase.');
+      toast('Signed in successfully.');
     } catch (e) {
       authMessage(e.message || String(e), true);
     }
@@ -465,7 +695,6 @@
     updateVendorUI();
     openModal('#profileDialog');
   });
-
   if ($('#tabAuthLoginBtn')) {
     $('#tabAuthLoginBtn').onclick = () => {
       $('#tabAuthLoginBtn').style.background = '#0b3d91';
@@ -486,6 +715,32 @@
       $('#authLoginSubpanel')?.classList.add('hidden');
     };
   }
+
+  loginOtpCtrl = createOtpController({
+    mode: 'login',
+    emailInput: '#customerEmail',
+    passwordInput: '#customerPassword',
+    phoneInput: '#customerPhone',
+    sendBtn: '#sendOtpBtn',
+    otpBox: '#otpSection',
+    phoneLabel: '#otpPhoneLabel',
+    codeInput: '#otpCode',
+    verifyBtn: '#verifyOtpBtn',
+    verifiedBadge: '#otpVerifiedBadge'
+  });
+
+  signupOtpCtrl = createOtpController({
+    mode: 'signup',
+    emailInput: '#regEmailInput',
+    passwordInput: '#regPasswordInput',
+    phoneInput: '#regPhoneInput',
+    sendBtn: '#sendRegOtpBtn',
+    otpBox: '#regOtpSection',
+    phoneLabel: '#regOtpPhoneLabel',
+    codeInput: '#regOtpCode',
+    verifyBtn: '#verifyRegOtpBtn',
+    verifiedBadge: '#regOtpVerifiedBadge'
+  });
 
   if ($('#regDetectGpsBtn')) {
     $('#regDetectGpsBtn').onclick = () => {
@@ -546,65 +801,80 @@
   if ($('#customerLngInput')) $('#customerLngInput').oninput = () => checkProfileGeofence(parseFloat($('#customerLatInput').value), parseFloat($('#customerLngInput').value));
 
   if ($('#customerGoogleBtn')) $('#customerGoogleBtn').onclick = () => handleCustomerLogin(window.mmFirebaseAuth.signInWithPopup(window.mmGoogleProvider));
-  if ($('#customerLoginBtn')) $('#customerLoginBtn').onclick = () => handleCustomerLogin(window.mmFirebaseAuth.signInWithEmailAndPassword($('#customerEmail').value.trim(), $('#customerPassword').value));
+  const runEmailOtpLogin = async () => {
+    const email = ($('#customerEmail')?.value || '').trim();
+    const pass = $('#customerPassword')?.value || '';
+    if (!email || pass.length < 6) {
+      authMessage('Please enter a valid email and password (at least 6 characters).', true);
+      return;
+    }
+    const ok = await loginOtpCtrl.ensureVerified(runEmailOtpLogin);
+    if (!ok) return;
+    await handleCustomerLogin(window.mmFirebaseAuth.signInWithEmailAndPassword(email, pass));
+  };
+  if ($('#customerLoginBtn')) $('#customerLoginBtn').onclick = runEmailOtpLogin;
 
-  // Registration with Exact Location & Out-of-Range Rejection
-  if ($('#customerSignupBtn')) {
-    $('#customerSignupBtn').onclick = async () => {
-      const name = ($('#regNameInput')?.value || '').trim();
-      const email = ($('#regEmailInput')?.value || '').trim();
-      const pass = $('#regPasswordInput')?.value || '';
-      const phone = ($('#regPhoneInput')?.value || '').trim();
-      const addr = ($('#regAddressInput')?.value || '').trim();
-      const regArea = ($('#regAreaInput')?.value || '').trim() || 'Vidyagiri, Moodbidri';
-      const city = ($('#regCityInput')?.value || '').trim() || 'Moodbidri, Mangaluru';
-      const lat = parseFloat($('#regLatInput')?.value);
-      const lng = parseFloat($('#regLngInput')?.value);
+  // Registration with Exact Location, Out-of-Range Rejection & Email OTP
+  const runEmailOtpSignup = async () => {
+    const name = ($('#regNameInput')?.value || '').trim();
+    const email = ($('#regEmailInput')?.value || '').trim();
+    const pass = $('#regPasswordInput')?.value || '';
+    const phone = ($('#regPhoneInput')?.value || '').trim();
+    const addr = ($('#regAddressInput')?.value || '').trim();
+    const regArea = ($('#regAreaInput')?.value || '').trim() || 'Vidyagiri, Moodbidri';
+    const city = ($('#regCityInput')?.value || '').trim() || 'Moodbidri, Mangaluru';
+    const lat = parseFloat($('#regLatInput')?.value);
+    const lng = parseFloat($('#regLngInput')?.value);
 
-      if (!email || !pass) return authMessage('Please provide an email and password.', true);
-      if (pass.length < 6) return authMessage('Password must be at least 6 characters.', true);
+    if (!email || !pass) return authMessage('Please provide an email and password.', true);
+    if (pass.length < 6) return authMessage('Password must be at least 6 characters.', true);
+    if (!normalizePhoneClient(phone)) return authMessage('Please enter a valid phone number.', true);
 
-      if (!isNaN(lat) && !isNaN(lng)) {
-        try {
-          const chk = await window.mmApiFetch('/delivery/check-location', {
-            method: 'POST',
-            body: { latitude: lat, longitude: lng }
-          });
-          if (!chk.allowed && chk.range_enabled) {
-            authMessage(`❌ Registration Rejected: Your location is ${chk.distance_km} km away, exceeding our ${chk.max_radius_km} km delivery limit (${chk.hub_name}).`, true);
-            return;
-          }
-        } catch {}
-      }
-
+    if (!isNaN(lat) && !isNaN(lng)) {
       try {
-        authMessage('Creating verified account…');
-        const cred = await window.mmFirebaseAuth.createUserWithEmailAndPassword(email, pass);
-        firebaseUser = cred.user;
-        await syncBackendSession(firebaseUser);
-        await window.mmApiFetch('/customer/profile', {
-          method: 'PUT',
-          body: {
-            full_name: name,
-            phone,
-            address: addr,
-            area: regArea,
-            city,
-            latitude: !isNaN(lat) ? lat : null,
-            longitude: !isNaN(lng) ? lng : null,
-            location_source: 'registration_gps'
-          }
+        const chk = await window.mmApiFetch('/delivery/check-location', {
+          method: 'POST',
+          body: { latitude: lat, longitude: lng }
         });
-        toast('Account created! Redirecting to home page…');
-        setTimeout(() => {
-          closeModal('#profileDialog');
-          window.location.href = '/';
-        }, 700);
-      } catch (e) {
-        authMessage(e.message || String(e), true);
-      }
-    };
-  }
+        if (!chk.allowed && chk.range_enabled) {
+          authMessage(`❌ Registration Rejected: Your location is ${chk.distance_km} km away, exceeding our ${chk.max_radius_km} km delivery limit (${chk.hub_name}).`, true);
+          return;
+        }
+      } catch {}
+    }
+
+    const ok = await signupOtpCtrl.ensureVerified(runEmailOtpSignup);
+    if (!ok) return;
+
+    try {
+      authMessage('Creating verified account…');
+      const cred = await window.mmFirebaseAuth.createUserWithEmailAndPassword(email, pass);
+      firebaseUser = cred.user;
+      await syncBackendSession(firebaseUser);
+      await window.mmApiFetch('/customer/profile', {
+        method: 'PUT',
+        body: {
+          full_name: name,
+          phone: normalizePhoneClient(phone) || phone,
+          address: addr,
+          area: regArea,
+          city,
+          latitude: !isNaN(lat) ? lat : null,
+          longitude: !isNaN(lng) ? lng : null,
+          location_source: 'registration_gps'
+        }
+      });
+      resetAllOtpStates();
+      toast('Account created! Redirecting to home page…');
+      setTimeout(() => {
+        closeModal('#profileDialog');
+        window.location.href = '/';
+      }, 700);
+    } catch (e) {
+      authMessage(e.message || String(e), true);
+    }
+  };
+  if ($('#customerSignupBtn')) $('#customerSignupBtn').onclick = runEmailOtpSignup;
 
   if ($('#customerLogoutBtn')) {
     $('#customerLogoutBtn').onclick = async () => {
@@ -614,6 +884,8 @@
       vendorStatusData = null;
       liked = JSON.parse(localStorage.getItem('mm-wishlist') || '[]').map(String);
       updateWishlistBadge();
+      resetAllOtpStates();
+      $('#profilePhoneVerifiedBadge')?.classList.add('hidden');
       $('#signedInPanel')?.classList.add('hidden');
       $('#signedOutPanel')?.classList.remove('hidden');
       if ($('#profileHeading')) $('#profileHeading').textContent = 'Welcome to MAXMARKET';
@@ -856,6 +1128,7 @@
 
     const orderPayload = {
       customer_name: $('#codCustomerName').value.trim(),
+      customer_email: $('#codCustomerEmail')?.value.trim() || '',
       customer_phone: $('#codCustomerPhone').value.trim(),
       delivery_address: $('#codCustomerAddress').value.trim(),
       delivery_area: $('#codCustomerArea').value.trim(),
@@ -882,8 +1155,22 @@
 
       $('#successOrderId').textContent = res.order_id || 'COD-ORDER';
       $('#successOrderAmount').textContent = money(res.total_amount);
+      const emailNotice = $('#successEmailNotice');
+      if (emailNotice) {
+        if (res.confirmation_email_sent && res.customer_email) {
+          emailNotice.textContent = '✉ Order confirmation sent to ' + res.customer_email;
+          emailNotice.classList.remove('hidden');
+        } else {
+          emailNotice.textContent = '';
+          emailNotice.classList.add('hidden');
+        }
+      }
       openModal('#orderSuccessDialog');
-      toast('Order confirmed! Please keep cash ready upon arrival.');
+      toast(
+        res.confirmation_email_sent
+          ? 'Order confirmed! Confirmation email sent.'
+          : 'Order confirmed! Please keep cash ready upon arrival.'
+      );
 
       await loadCatalog();
     } catch (err) {
