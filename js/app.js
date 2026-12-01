@@ -572,17 +572,30 @@ function renderOrders() {
             <h3 style="margin:0 0 2px 0;">${escapeHtml(o.id)}</h3>
             <span class="muted" style="font-size:12px;">Placed on: ${new Date(o.created_at).toLocaleString()}</span>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            ${o.order_status === 'Pending' ? `
+              <button type="button" onclick="updateOrderStatus('${o.id}', 'Confirmed')" style="background:#16a34a;color:#fff;border:0;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;margin:0;">
+                ✅ Confirm &amp; Notify Riders
+              </button>
+            ` : ''}
             <label style="font-size:12px;font-weight:700;">Status:</label>
             <select class="order-status-select" onchange="updateOrderStatus('${o.id}', this.value)">
               <option value="Pending" ${o.order_status === 'Pending' ? 'selected' : ''}>Pending</option>
               <option value="Confirmed" ${o.order_status === 'Confirmed' ? 'selected' : ''}>Confirmed</option>
+              <option value="Packed" ${o.order_status === 'Packed' ? 'selected' : ''}>Packed</option>
+              <option value="Ready for Pickup" ${o.order_status === 'Ready for Pickup' ? 'selected' : ''}>Ready for Pickup</option>
+              ${o.order_status === 'Assigned' ? '<option value="Assigned" selected disabled>Assigned to Rider</option>' : ''}
               <option value="Out for Delivery" ${o.order_status === 'Out for Delivery' ? 'selected' : ''}>Out for Delivery</option>
               <option value="Delivered" ${o.order_status === 'Delivered' ? 'selected' : ''}>Delivered (Cash Collected)</option>
               <option value="Cancelled" ${o.order_status === 'Cancelled' ? 'selected' : ''}>Cancelled</option>
             </select>
           </div>
         </div>
+        ${o.delivery_partner_name ? `
+          <div style="background:#e0f2fe;color:#0369a1;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">
+            🛵 Delivery Partner Assigned: ${escapeHtml(o.delivery_partner_name)}${o.delivery_partner_phone ? ' (' + escapeHtml(o.delivery_partner_phone) + ')' : ''}
+          </div>
+        ` : ''}
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;padding:12px;border-radius:8px;font-size:13px;margin-bottom:10px;">
           <div>
@@ -624,6 +637,14 @@ window.updateOrderStatus = async function (orderId, newStatus) {
     const order = orders.find(x => x.id === orderId);
     if (order) order.order_status = newStatus;
     renderOrders();
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('maxmarket-orders');
+        ch.postMessage({ type: 'order-status-updated', orderId, status: newStatus });
+        ch.close();
+      }
+      localStorage.setItem('mm-orders-signal', String(Date.now()));
+    } catch {}
     alert(`Order ${orderId} updated to ${newStatus}`);
   } catch (err) {
     alert('Could not update order status: ' + err.message);
@@ -1394,6 +1415,17 @@ window.closeModal = function () {
   $('modalContent').innerHTML = '';
 };
 $('modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+
+// Cross-tab live sync for incoming COD orders & rider job claims
+if (typeof BroadcastChannel !== 'undefined') {
+  const adminOrderCh = new BroadcastChannel('maxmarket-orders');
+  adminOrderCh.onmessage = () => {
+    if ($('appView') && !$('appView').classList.contains('hidden')) loadAll();
+  };
+}
+window.addEventListener('storage', e => {
+  if (e.key === 'mm-orders-signal' && $('appView') && !$('appView').classList.contains('hidden')) loadAll();
+});
 
 // Run
 init();

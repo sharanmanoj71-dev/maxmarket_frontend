@@ -1257,6 +1257,12 @@
         };
         const deduped = [savedRecord, ...existingLocal.filter(o => o.id !== savedRecord.id)].slice(0, 25);
         localStorage.setItem('mm-local-orders', JSON.stringify(deduped));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('maxmarket-orders');
+          ch.postMessage({ type: 'order-placed', orderId: savedRecord.id });
+          ch.close();
+        }
+        localStorage.setItem('mm-orders-signal', String(Date.now()));
       } catch {}
 
       cart = [];

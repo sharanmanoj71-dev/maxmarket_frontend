@@ -276,7 +276,8 @@
           <h2 id="partnerWelcomeName" style="margin:4px 0;font-size:24px;color:white;">Welcome, Partner</h2>
           <p id="partnerWelcomeZone" style="margin:0;font-size:13px;color:#cbd5e1;">📍 Assigned Zone: Moodbidri, Mangaluru · COD Cash Handler</p>
         </div>
-        <div style="display:flex;gap:12px;align-items:center;">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <span id="liveSyncBadge" style="background:rgba(34,197,94,0.2);color:#bbf7d0;border:1px solid rgba(134,239,172,0.45);padding:6px 10px;border-radius:16px;font-size:11px;font-weight:700;">● Live Sync</span>
           <button type="button" id="refreshJobsBtn" class="secondary" style="background:rgba(255,255,255,0.15);color:white;border:1px solid rgba(255,255,255,0.3);margin:0;padding:8px 14px;font-size:12px;">
             🔄 Refresh Jobs
           </button>
@@ -373,6 +374,8 @@
     let currentPartner = null;
     let partnerToken = localStorage.getItem('mm_delivery_token') || null;
     let pollTimer = null;
+    let lastKnownJobKeys = null;
+    const orderChannel = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('maxmarket-orders') : null;
 
     const $ = s => document.querySelector(s);
     const escapeHtml = val => String(val ?? '').replace(/[&<>"']/g, c => ({
@@ -408,7 +411,9 @@
       const res = await fetch(getApiBase() + path, options);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Request failed with status ' + res.status);
+        const err = new Error(data.error || 'Request failed with status ' + res.status);
+        err.status = res.status;
+        throw err;
       }
       return data;
     }
@@ -449,15 +454,17 @@
         $('#partnerWelcomeZone').textContent = `📍 Zone: ${currentPartner.city || 'Moodbidri, Mangaluru'} (${currentPartner.area || 'Moodbidri Town'})${veh} · COD Cash Handler`;
       }
 
+      lastKnownJobKeys = null;
       loadDeliveryJobs();
       if (!pollTimer) {
-        pollTimer = setInterval(loadDeliveryJobs, 15000);
+        pollTimer = setInterval(loadDeliveryJobs, 3000);
       }
     }
 
     function logoutPartner() {
       partnerToken = null;
       currentPartner = null;
+      lastKnownJobKeys = null;
       localStorage.removeItem('mm_delivery_token');
       localStorage.removeItem('mm_delivery_partner');
       clearInterval(pollTimer);
@@ -477,6 +484,16 @@
         const myOrders = data.my_orders || [];
         const stats = data.stats || {};
 
+        const nextKeys = new Set(available.map(o => `${o.id}:${o.order_status}`));
+        if (lastKnownJobKeys !== null) {
+          const freshReady = available.filter(o => !lastKnownJobKeys.has(`${o.id}:${o.order_status}`));
+          if (freshReady.length) {
+            const top = freshReady[0];
+            toast(`🆕 Delivery job ready: ${top.id} (${top.order_status})!`);
+          }
+        }
+        lastKnownJobKeys = nextKeys;
+
         $('#statAvailableCount').textContent = available.length;
         $('#statActiveCount').textContent = stats.active_count ?? 0;
         $('#statDeliveredCount').textContent = stats.delivered_count ?? 0;
@@ -484,11 +501,19 @@
 
         $('#badgeAvailable').textContent = available.length;
         $('#badgeMy').textContent = stats.active_count ?? 0;
+        if ($('#liveSyncBadge')) {
+          $('#liveSyncBadge').textContent = `● Live Sync · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+        }
 
         renderAvailableJobs(available);
         renderMyDeliveries(myOrders);
         renderHistory(myOrders.filter(o => o.order_status === 'Delivered'));
       } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          logoutPartner();
+          if ($('#loginMsg')) $('#loginMsg').textContent = 'Session expired or not authorized. Please sign in with your Admin-approved Rider email.';
+          return;
+        }
         console.warn('Jobs fetch error:', err.message);
       }
     }
@@ -500,7 +525,7 @@
           <div class="card" style="text-align:center;padding:48px 20px;color:#64748b;">
             <div style="font-size:36px;margin-bottom:8px;">✅</div>
             <b style="font-size:16px;color:#1e293b;display:block;">All Caught Up!</b>
-            <p style="margin:4px 0 0;font-size:13px;">No unassigned deliveries in the pool right now. New customer COD orders appear here automatically.</p>
+            <p style="margin:4px 0 0;font-size:13px;">No unassigned deliveries in the pool right now. New or Confirmed COD orders appear here automatically.</p>
           </div>
         `;
         return;
@@ -510,11 +535,16 @@
         const items = j.items || [];
         const itemsHtml = items.map(i => `${Number(i.quantity || 1)}x ${escapeHtml(i.name)} (${escapeHtml(i.vendor_name || 'Local Shop')})`).join(' · ');
         const couponInfo = j.coupon_code ? `<span style="background:#dcfce7;color:#15803d;font-size:10px;padding:2px 7px;border-radius:10px;font-weight:700;margin-left:6px;">Coupon: ${escapeHtml(j.coupon_code)}</span>` : '';
+        const stLower = (j.order_status || 'Pending').toLowerCase();
+        const isConfirmedReady = ['confirmed', 'packed', 'ready for pickup'].includes(stLower);
+        const statusLabel = isConfirmedReady ? `✅ ${j.order_status.toUpperCase()} · READY TO TAKE` : `🆕 ${(j.order_status || 'PENDING').toUpperCase()}`;
+        const badgeStyle = isConfirmedReady ? 'background:#dcfce7;color:#15803d;border:1px solid #86efac;' : '';
+        const cardBorder = isConfirmedReady ? 'border-left:5px solid #16a34a;' : '';
         return `
-          <div class="job-card" id="job-${escapeHtml(j.id)}">
+          <div class="job-card" id="job-${escapeHtml(j.id)}" style="${cardBorder}">
             <div class="job-header">
               <div>
-                <span class="badge badge-pending">${escapeHtml((j.order_status || 'PENDING').toUpperCase())}</span>
+                <span class="badge badge-pending" style="${badgeStyle}">${escapeHtml(statusLabel)}</span>
                 <b style="font-size:15px;color:#0b3d91;margin-left:8px;">${escapeHtml(j.id)}</b>
                 ${couponInfo}
                 <span style="font-size:12px;color:#64748b;margin-left:8px;">Placed ${escapeHtml(j.created_at || 'Recently')}</span>
@@ -540,8 +570,8 @@
             ${itemsHtml ? `<div class="items-pill-list"><b>📦 Package Contents:</b> ${itemsHtml}</div>` : ''}
             ${j.notes ? `<div style="font-size:12px;color:#b45309;background:#fef3c7;padding:6px 10px;border-radius:6px;margin-bottom:12px;">📝 <b>Customer Note:</b> ${escapeHtml(j.notes)}</div>` : ''}
 
-            <button class="accept-btn" onclick="acceptDeliveryJob('${escapeHtml(j.id)}')">
-              ⚡ Accept Delivery (Claim Order First)
+            <button class="accept-btn" id="accept-btn-${escapeHtml(j.id)}" onclick="acceptDeliveryJob('${escapeHtml(j.id)}', this)">
+              ⚡ Accept Delivery &amp; Take Job
             </button>
           </div>
         `;
@@ -649,17 +679,29 @@
       `).join('');
     }
 
-    window.acceptDeliveryJob = async function(orderId) {
+    window.acceptDeliveryJob = async function(orderId, btnEl) {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Claiming Delivery Job…';
+      }
       try {
         const res = await api('/delivery-partner/accept', {
           method: 'POST',
           body: { order_id: orderId }
         });
         toast('🎉 ' + res.message);
+        if (orderChannel) {
+          try { orderChannel.postMessage({ type: 'order-accepted', orderId }); } catch {}
+        }
+        try { localStorage.setItem('mm-orders-signal', String(Date.now())); } catch {}
         switchPartnerTab('my');
         loadDeliveryJobs();
       } catch (err) {
-        alert('⚠️ ' + err.message);
+        toast('⚠️ ' + err.message);
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = '⚡ Accept Delivery & Take Job';
+        }
         loadDeliveryJobs();
       }
     };
@@ -781,6 +823,18 @@
     $('#demoRider2Btn').onclick = () => loginPartner({ rider_id: 'rider-sanjay-2' });
     $('#refreshJobsBtn').onclick = () => { toast('Refreshing jobs…'); loadDeliveryJobs(); };
     $('#partnerLogoutBtn').onclick = logoutPartner;
+
+    // Live instant sync across tabs & when returning focus to the rider portal
+    if (orderChannel) {
+      orderChannel.onmessage = () => { if (partnerToken) loadDeliveryJobs(); };
+    }
+    window.addEventListener('storage', e => {
+      if (e.key === 'mm-orders-signal' && partnerToken) loadDeliveryJobs();
+    });
+    window.addEventListener('focus', () => { if (partnerToken) loadDeliveryJobs(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && partnerToken) loadDeliveryJobs();
+    });
 
     if (partnerToken) {
       try {

@@ -984,20 +984,15 @@ def verify_firebase_id_token(id_token):
         rider_id = id_token.replace("DELIVERY_TOKEN_", "").strip()
         conn = sqlite3.connect(DATABASE_PATH)
         conn.row_factory = sqlite3.Row
-        u = conn.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+        u = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'delivery_partner'", (rider_id,)).fetchone()
         conn.close()
-        if u:
-            return {
-                "uid": u["id"],
-                "email": u["email"],
-                "name": u["full_name"],
-                "phone": u["phone"],
-                "role": "delivery_partner"
-            }
+        if not u:
+            return None
         return {
-            "uid": rider_id,
-            "email": f"{rider_id}@maxmarket.local",
-            "name": "Delivery Partner",
+            "uid": u["id"],
+            "email": u["email"],
+            "name": u["full_name"],
+            "phone": u["phone"],
             "role": "delivery_partner"
         }
 
@@ -2584,7 +2579,7 @@ def update_order_status(id):
 
     data = request.get_json() or {}
     new_status = data.get("status")
-    allowed = ["Pending", "Confirmed", "Packed", "Out for Delivery", "Delivered", "Cancelled"]
+    allowed = ["Pending", "Confirmed", "Packed", "Ready for Pickup", "Out for Delivery", "Delivered", "Cancelled"]
     if new_status not in allowed:
         return jsonify({"error": f"Invalid status. Allowed: {allowed}"}), 400
 
@@ -2944,7 +2939,15 @@ def delivery_partner_orders():
         SELECT * FROM orders
         WHERE (delivery_partner_id IS NULL OR delivery_partner_id = '')
           AND order_status IN ('Pending', 'Confirmed', 'Packed', 'Ready for Pickup')
-        ORDER BY created_at DESC
+        ORDER BY
+          CASE order_status
+            WHEN 'Ready for Pickup' THEN 1
+            WHEN 'Packed' THEN 2
+            WHEN 'Confirmed' THEN 3
+            ELSE 4
+          END,
+          updated_at DESC,
+          created_at DESC
     """).fetchall()
 
     my_rows = db.execute("""
