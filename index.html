@@ -425,22 +425,27 @@
     </div>
 
     <div class="checkout-form" style="margin-top:14px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
         <h3 style="font-size:14px;margin:0;">Doorstep Delivery Address</h3>
-        <button type="button" id="checkoutGpsBtn" class="secondary" style="font-size:11px;padding:4px 10px;margin:0;font-weight:700;">📍 Verify GPS Range</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" id="checkoutGpsBtn" class="secondary" style="font-size:11px;padding:4px 10px;margin:0;font-weight:700;">📍 Verify GPS Range</button>
+          <button type="button" id="checkoutClearGpsBtn" class="secondary hidden" style="font-size:11px;padding:4px 8px;margin:0;">Clear GPS</button>
+        </div>
       </div>
       <div id="checkoutGpsStatus" style="font-size:11px;margin-bottom:8px;color:var(--muted);"></div>
       <input type="hidden" id="checkoutLatInput">
       <input type="hidden" id="checkoutLngInput">
       <label>Recipient Name *<input required id="codCustomerName" placeholder="Full name of person receiving order"></label>
       <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
-      <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. Flat 302, Green Heights, SV Road"></label>
+      <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. House 302, Vidyagiri Main Rd, Moodbidri"></label>
       <div class="checkout-grid">
         <label>Area / Landmark<input id="codCustomerArea" placeholder="e.g. Vidyagiri, Swaraj Maidan"></label>
         <label>City<input id="codCustomerCity" value="Moodbidri, Mangaluru" placeholder="City"></label>
       </div>
       <label>Special Delivery Instructions (optional)<input id="codNotes" placeholder="e.g. Ring the doorbell, leave with guard"></label>
     </div>
+
+    <div id="checkoutErrorBox" class="hidden" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:8px;padding:10px 12px;font-size:12px;font-weight:600;margin-top:12px;line-height:1.5;"></div>
 
     <button type="submit" class="primary full" id="placeOrderBtn" style="margin-top:14px;">
       Confirm Order — Pay Cash on Delivery <span>→</span>

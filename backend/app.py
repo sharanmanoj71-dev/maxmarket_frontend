@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import uuid
@@ -1847,12 +1848,24 @@ def handle_orders():
 
         total_amount = 0.0
         verified_items = []
+        stock_updates = []
         for item in items:
             p_id = item.get("product_id") or item.get("id")
-            qty = int(item.get("quantity") or 1)
+            try:
+                qty = int(item.get("quantity") or 1)
+            except (TypeError, ValueError):
+                qty = 1
+            if qty <= 0:
+                return jsonify({"error": "Item quantity must be at least 1"}), 400
             p_row = db.execute("SELECT * FROM products WHERE id = ?", (p_id,)).fetchone()
             if not p_row:
                 continue
+
+            available_stock = int(p_row["stock_quantity"] or 0)
+            if p_row["status"] == "out_of_stock" or available_stock <= 0:
+                return jsonify({"error": f"Sorry, '{p_row['name']}' is currently out of stock."}), 400
+            if qty > available_stock:
+                return jsonify({"error": f"Only {available_stock} unit(s) of '{p_row['name']}' left in stock."}), 400
             
             unit_price = float(p_row["price"])
             subtotal = unit_price * qty
@@ -1873,12 +1886,12 @@ def handle_orders():
                 "subtotal": subtotal
             })
 
-            new_stock = max(0, int(p_row["stock_quantity"]) - qty)
+            new_stock = max(0, available_stock - qty)
             new_status = "out_of_stock" if new_stock == 0 else p_row["status"]
-            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, p_row["id"]))
+            stock_updates.append((new_stock, new_status, p_row["id"]))
 
         if not verified_items:
-            return jsonify({"error": "None of the ordered products could be found"}), 400
+            return jsonify({"error": "None of the ordered products could be found in catalog. Please clear your cart and re-add items."}), 400
 
         user = get_current_user_from_request()
         customer_id = user["uid"] if user else None
@@ -1918,7 +1931,10 @@ def handle_orders():
         final_total = round(max(0.0, subtotal_amount - discount_amount), 2)
 
         order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
-        
+
+        for new_stock, new_status, pid in stock_updates:
+            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, pid))
+
         db.execute("""
             INSERT INTO orders (
                 id, customer_id, customer_name, customer_email, customer_phone,
@@ -1935,6 +1951,25 @@ def handle_orders():
         ))
         db.commit()
 
+        created_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        order_obj = dict(created_row) if created_row else {
+            "id": order_id,
+            "customer_name": customer_name,
+            "customer_phone": customer_phone,
+            "delivery_address": delivery_address,
+            "delivery_area": delivery_area,
+            "delivery_city": delivery_city,
+            "notes": notes,
+            "payment_method": "Cash on Delivery (COD)",
+            "payment_status": "Pending (COD on arrival)",
+            "order_status": "Pending",
+            "subtotal_amount": subtotal_amount,
+            "discount_amount": discount_amount,
+            "coupon_code": coupon_code or None,
+            "total_amount": final_total,
+        }
+        order_obj["items"] = verified_items
+
         return jsonify({
             "message": "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival.",
             "order_id": order_id,
@@ -1944,7 +1979,8 @@ def handle_orders():
             "coupon_code": coupon_code or None,
             "total_amount": final_total,
             "order_status": "Pending",
-            "items": verified_items
+            "items": verified_items,
+            "order": order_obj
         }), 201
 
     # GET
@@ -1985,16 +2021,34 @@ def customer_orders():
     
     phone = request.args.get("phone", "").strip()
     order_id_param = request.args.get("order_id", "").strip().upper()
+    order_ids_param = request.args.get("order_ids", "").strip()
     if order_id_param:
         rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (order_id_param,)).fetchall()
+    elif order_ids_param:
+        id_list = [x.strip().upper() for x in order_ids_param.split(",") if x.strip()]
+        if id_list:
+            placeholders = ",".join("?" for _ in id_list)
+            rows = db.execute(f"SELECT * FROM orders WHERE upper(id) IN ({placeholders}) ORDER BY created_at DESC", id_list).fetchall()
+        else:
+            rows = []
     elif phone:
-        # Allow searching by phone or Order ID in the lookup box
+        # Allow searching by phone (normalized) or Order ID in the lookup box
         if phone.upper().startswith(("COD-", "ORD-")):
             rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (phone.upper(),)).fetchall()
         else:
-            rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
+            digits = re.sub(r"\D", "", phone)
+            tail = digits[-10:] if len(digits) >= 7 else digits
+            if tail:
+                rows = db.execute("""
+                    SELECT * FROM orders
+                    WHERE replace(replace(replace(replace(replace(customer_phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '') LIKE ?
+                       OR customer_phone LIKE ?
+                    ORDER BY created_at DESC
+                """, (f"%{tail}%", f"%{phone}%")).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
     elif user:
-        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
+        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR lower(customer_email) = ? ORDER BY created_at DESC", (user["uid"], (user.get("email") or "").lower())).fetchall()
     else:
         return jsonify([])
 

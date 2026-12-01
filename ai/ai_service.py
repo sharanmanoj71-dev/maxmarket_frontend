@@ -506,12 +506,14 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
         query_val = order_id_match.group(1) if order_id_match else (phone_match.group(1) if phone_match else None)
         if query_val:
             try:
+                norm_q = re.sub(r"\D", "", query_val)[-10:] if not order_id_match else query_val.upper()
                 row = db_conn.execute("""
                     SELECT *
                     FROM orders
-                    WHERE id = ? OR customer_phone LIKE ?
+                    WHERE upper(id) = ?
+                       OR replace(replace(replace(replace(customer_phone, ' ', ''), '-', ''), '+', ''), '(', '') LIKE ?
                     ORDER BY created_at DESC LIMIT 1
-                """, (query_val, f"%{query_val}%")).fetchone()
+                """, (query_val.upper(), f"%{norm_q}%")).fetchone()
                 if row:
                     order = dict(row)
                     items_cnt = 0
@@ -521,13 +523,13 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                     except Exception:
                         pass
                     return {
-                        "reply": f"📦 **Order Found: {order['id']}**\n\n• **Customer:** {order.get('customer_name')}\n• **Status:** {order.get('order_status', 'Pending').upper()}\n• **Payment:** {order.get('payment_status', 'Pending (COD)')}\n• **Amount:** ₹{order.get('total_amount'):.2f} (Pay Cash on Delivery)\n• **Items:** {items_cnt} item(s)\n• **Placed:** {order.get('created_at')}\n\nOur local delivery team is handling your package!",
+                        "reply": f"📦 **Order Found: {order['id']}**\n\n• **Customer:** {order.get('customer_name')}\n• **Status:** {order.get('order_status', 'Pending').upper()}\n• **Payment:** {order.get('payment_status', 'Pending (COD)')}\n• **Amount:** ₹{order.get('total_amount'):.2f} (Pay Cash on Delivery)\n• **Items:** {items_cnt} item(s)\n• **Placed:** {order.get('created_at')}\n\nOur local delivery team in Moodbidri & Mangaluru is handling your package!",
                         "suggested_products": [],
                         "suggested_actions": ["Track another order", "Browse catalog"]
                     }
                 else:
                     return {
-                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `COD-20261124-7891` or `ORD-MNG-8491`) or 10-digit mobile number.",
+                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `COD-20261201-5510` or `ORD-MNG-8491`) or 10-digit mobile number.",
                         "suggested_products": [],
                         "suggested_actions": ["View My Orders", "Browse catalog"]
                     }
@@ -535,9 +537,9 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                 print("Order lookup error:", e)
         else:
             return {
-                "reply": "📦 To track your delivery, please provide your **Order ID** (e.g. `COD-20261124-7891` or `ORD-MNG-8491`) or your registered **10-digit mobile number**! All MAXMARKET deliveries in Moodbidri & Mangaluru are 100% Cash on Delivery (COD).",
+                "reply": "📦 To track your delivery, please provide your **Order ID** (e.g. `COD-20261201-5510` or `ORD-MNG-8491`) or your registered **10-digit mobile number**! All MAXMARKET deliveries in Moodbidri & Mangaluru are 100% Cash on Delivery (COD).",
                 "suggested_products": [],
-                "suggested_actions": ["Track COD-20261124-7891", "Browse catalog"]
+                "suggested_actions": ["Track ORD-MNG-8491", "Browse catalog"]
             }
 
     # 2. Cash on Delivery (COD) Questions
