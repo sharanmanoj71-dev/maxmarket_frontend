@@ -944,3 +944,90 @@
   color: #64748b;
   margin-top: 2px;
 }
+
+/* --- Phone OTP Authentication UI --- */
+.otp-phone-row,
+.otp-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin-top: 7px;
+}
+.otp-phone-row input,
+.otp-input-row input {
+  flex: 1;
+  margin-top: 0 !important;
+}
+.otp-send-btn,
+.otp-verify-btn {
+  white-space: nowrap;
+  padding: 10px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 0;
+}
+.otp-send-btn {
+  border: 1px solid #cfd9e4;
+  background: #f2f6fb;
+  color: var(--ink);
+}
+.otp-send-btn:hover:not(:disabled) {
+  background: #e5eef8;
+}
+.otp-send-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.otp-box {
+  background: #f8fafc;
+  border: 1px solid #dce5ef;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0 12px;
+}
+.otp-box-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.otp-phone-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.otp-verified-badge {
+  margin: 8px 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #ecfdf3;
+  border: 1px solid #abefc6;
+  color: #067647;
+  font-size: 12px;
+  font-weight: 700;
+}
+.otp-inline-verified {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: #d1fadf;
+  color: #027a48;
+  font-size: 10px;
+  font-weight: 800;
+}
+.secondary.full {
+  border: 1px solid #d5dee8;
+  background: #f5f8fc;
+  color: var(--ink);
+  border-radius: 7px;
+  padding: 13px 18px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.secondary.full:hover {
+  background: #eaf0f7;
+}

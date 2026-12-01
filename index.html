@@ -205,7 +205,6 @@
   <form method="dialog"><button class="close" aria-label="Close">×</button></form>
   <span class="eyebrow dark">YOUR MAXMARKET ACCOUNT</span>
   <h2 id="profileHeading">Welcome to MAXMARKET</h2>
-
   <div id="signedOutPanel">
     <div style="display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px;">
       <button type="button" id="tabAuthLoginBtn" style="flex:1;background:#0b3d91;color:white;border:0;padding:8px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Sign in</button>
@@ -215,20 +214,53 @@
     <div id="authLoginSubpanel">
       <p style="font-size:12px;color:var(--muted);line-height:1.5;">Sign in to sync your wishlist, live Cash on Delivery orders, and doorstep address.</p>
       <button type="button" class="primary full" id="customerGoogleBtn">Continue with Google (Firebase)</button>
-      <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email & password —</div>
+      <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email, password &amp; OTP —</div>
       <label>Email<input id="customerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
       <label>Password<input id="customerPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
-      <button type="button" class="primary full" id="customerLoginBtn">Sign in with Firebase</button>
+      <label>Phone Number (bound to your account)
+        <div class="otp-phone-row">
+          <input id="customerPhone" type="tel" autocomplete="tel" placeholder="+91 98765 43210">
+          <button type="button" class="secondary otp-send-btn" id="sendOtpBtn">Send OTP</button>
+        </div>
+      </label>
+      <div id="otpSection" class="otp-box hidden">
+        <div class="otp-box-head">
+          <span>Enter 6-digit OTP</span>
+          <span id="otpPhoneLabel" class="otp-phone-tag"></span>
+        </div>
+        <div class="otp-input-row">
+          <input id="otpCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit OTP">
+          <button type="button" class="primary otp-verify-btn" id="verifyOtpBtn">Verify OTP</button>
+        </div>
+      </div>
+      <div id="otpVerifiedBadge" class="otp-verified-badge hidden">✓ OTP verified for phone &amp; email</div>
+      <button type="button" class="primary full" id="customerLoginBtn">Sign in with Email &amp; OTP</button>
     </div>
 
     <div id="authSignupSubpanel" class="hidden">
-      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Exact GPS location is verified against our delivery radius. Out-of-range locations are rejected automatically.</p>
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Verify your email OTP and GPS delivery coordinates to create your account.</p>
       <label>Full Name *<input id="regNameInput" placeholder="e.g. Rohan Kapoor"></label>
       <div class="checkout-grid">
         <label>Email *<input id="regEmailInput" type="email" placeholder="you@example.com"></label>
         <label>Password *<input id="regPasswordInput" type="password" placeholder="Min 6 characters"></label>
       </div>
-      <label>Phone Number *<input id="regPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
+      <label>Phone Number *
+        <div class="otp-phone-row">
+          <input id="regPhoneInput" type="tel" placeholder="+91 98765 43210">
+          <button type="button" class="secondary otp-send-btn" id="sendRegOtpBtn">Send OTP</button>
+        </div>
+      </label>
+      <div id="regOtpSection" class="otp-box hidden">
+        <div class="otp-box-head">
+          <span>Enter 6-digit OTP</span>
+          <span id="regOtpPhoneLabel" class="otp-phone-tag"></span>
+        </div>
+        <div class="otp-input-row">
+          <input id="regOtpCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit OTP">
+          <button type="button" class="primary otp-verify-btn" id="verifyRegOtpBtn">Verify OTP</button>
+        </div>
+      </div>
+      <div id="regOtpVerifiedBadge" class="otp-verified-badge hidden">✓ OTP verified for phone &amp; email</div>
       <label>Delivery Address *<input id="regAddressInput" placeholder="Flat / House No., Street, Building"></label>
       <div class="checkout-grid">
         <label>Neighborhood Area<input id="regAreaInput" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar"></label>
@@ -252,7 +284,7 @@
       <button type="button" class="primary full" id="customerSignupBtn" style="margin-top:6px;">Create Verified Account</button>
     </div>
 
-    <p class="fineprint" id="customerAuthMsg" style="margin-top:10px;">Secured by Firebase Authentication & Local Geofence.</p>
+    <p class="fineprint" id="customerAuthMsg" style="margin-top:10px;">Secured by Firebase Authentication, Email OTP &amp; Local Geofence.</p>
     <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #cbd5e1;text-align:center;">
       <a href="/delivery.html" style="font-size:12px;color:#0b3d91;font-weight:700;text-decoration:none;">🛵 Are you a Delivery Partner? Open Rider Portal →</a>
     </div>
@@ -287,7 +319,7 @@
     <h3 style="font-size:13px;margin:10px 0 6px;color:#0b3d91;">📋 Account & Delivery Details</h3>
     <div class="checkout-grid">
       <label>Full Name<input id="customerNameInput" placeholder="Full name"></label>
-      <label>Phone (COD)<input id="customerPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
+      <label>Phone (COD) <span id="profilePhoneVerifiedBadge" class="otp-inline-verified hidden">✓ OTP Verified</span><input id="customerPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
     </div>
     <label>Street / Building Address<input id="customerAddressInput" placeholder="Flat No., Building Name, Street"></label>
     <div class="checkout-grid">
@@ -436,6 +468,7 @@
       <input type="hidden" id="checkoutLatInput">
       <input type="hidden" id="checkoutLngInput">
       <label>Recipient Name *<input required id="codCustomerName" placeholder="Full name of person receiving order"></label>
+      <label>Email (for order confirmation)<input id="codCustomerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
       <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
       <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. House 302, Vidyagiri Main Rd, Moodbidri"></label>
       <div class="checkout-grid">
@@ -464,6 +497,7 @@
     <p style="margin:0 0 6px 0;font-size:12px;">Order ID: <b id="successOrderId" style="font-size:14px;color:#166534;"></b></p>
     <p style="margin:0 0 6px 0;font-size:12px;">Payment: <b style="color:#166534;">Cash on Delivery (COD)</b></p>
     <p style="margin:0;font-size:12px;">Total to pay upon delivery: <b id="successOrderAmount" style="font-size:15px;color:#0b3d91;"></b></p>
+    <p id="successEmailNotice" class="hidden" style="margin:8px 0 0 0;font-size:12px;color:#166534;font-weight:600;"></p>
   </div>
   <p style="font-size:13px;line-height:1.6;color:var(--muted);margin-bottom:16px;">
     Our local partner shops have received your order. Please keep the exact cash amount ready for the delivery partner.

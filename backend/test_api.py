@@ -153,6 +153,119 @@ img_data = res_img.get_json()
 assert len(img_data["images"]) > 0
 print(f"✓ Google Image Search Proxy: Returned {len(img_data['images'])} recommendations for 'mangoes'")
 
+# 13. Phone OTP Generation & Verification Flow
+otp_email = "vsssteam05@gmail.com"
+app.config["TESTING"] = True
+res_otp_req = client.post("/api/auth/request-otp", json={"email": otp_email, "phone": "9876501234", "purpose": "signup"})
+assert res_otp_req.status_code == 200, f"OTP request failed: {res_otp_req.data}"
+otp_data = res_otp_req.get_json()
+assert otp_data["phone"] == "+919876501234"
+assert "demo_otp" not in otp_data, "OTP must never be leaked in HTTP response"
+
+with app.app_context():
+    row = get_db().execute("SELECT code FROM phone_otps WHERE phone = ? AND email = ?", ("+919876501234", otp_email)).fetchone()
+    assert row is not None, "OTP row missing from DB"
+    stored_otp = row["code"]
+
+# Wrong OTP should return 401
+res_otp_bad = client.post("/api/auth/verify-otp", json={"email": otp_email, "phone": "+91 98765 01234", "code": "000000" if stored_otp != "000000" else "999999"})
+assert res_otp_bad.status_code == 401, f"Expected 401 for wrong OTP, got {res_otp_bad.status_code}"
+
+# Matching OTP (even with spaced formatting) should verify and return otp_token
+res_otp_ok = client.post("/api/auth/verify-otp", json={"email": otp_email, "phone": "+91 98765 01234", "code": stored_otp})
+assert res_otp_ok.status_code == 200, f"OTP verify failed: {res_otp_ok.data}"
+otp_ok = res_otp_ok.get_json()
+assert otp_ok["verified"] is True and otp_ok["otp_token"]
+
+# Verify token binds verified phone to user profile
+res_vt = client.post("/api/auth/verify-token", json={"id_token": admin_token, "phone": "+91 98765 01234", "otp_token": otp_ok["otp_token"]})
+assert res_vt.status_code == 200, f"Verify token failed: {res_vt.data}"
+vt_user = res_vt.get_json()["user"]
+assert vt_user["phone"] == "+919876501234" and vt_user["phone_verified"] is True
+
+# Mismatched phone for already-verified email must be blocked (403) on both check-phone and request-otp
+res_chk_ok = client.post("/api/auth/check-phone", json={"email": otp_email, "phone": "9876501234", "purpose": "login"})
+assert res_chk_ok.status_code == 200 and res_chk_ok.get_json()["phone"] == "+919876501234"
+res_chk_mismatch = client.post("/api/auth/check-phone", json={"email": otp_email, "phone": "9999988888", "purpose": "login"})
+assert res_chk_mismatch.status_code == 403, f"Expected 403 for check-phone mismatch, got {res_chk_mismatch.status_code}"
+res_chk_dup = client.post("/api/auth/check-phone", json={"email": "another.user@example.com", "phone": "9876501234", "purpose": "signup"})
+assert res_chk_dup.status_code == 409, f"Expected 409 for check-phone duplicate, got {res_chk_dup.status_code}"
+
+res_mismatch = client.post("/api/auth/request-otp", json={"email": otp_email, "phone": "9999988888", "purpose": "login"})
+assert res_mismatch.status_code == 403, f"Expected 403 for mismatched phone, got {res_mismatch.status_code}"
+
+# Duplicate verified phone on a new signup email must be blocked (409)
+res_dup = client.post("/api/auth/request-otp", json={"email": "another.user@example.com", "phone": "9876501234", "purpose": "signup"})
+assert res_dup.status_code == 409, f"Expected 409 for duplicate verified phone, got {res_dup.status_code}"
+
+# Clean up test phone binding and verify both unconfigured (503) and server_console fallback (200, no OTP leak)
+import app as app_module
+with app.app_context():
+    get_db().execute("UPDATE users SET phone = NULL, phone_verified = 0 WHERE id = ?", ("admin-demo-user",))
+    get_db().commit()
+
+app.config["TESTING"] = False
+prev_console = app_module.OTP_CONSOLE_FALLBACK
+prev_smtp_user = app_module.SMTP_USER
+prev_smtp_pass = app_module.SMTP_PASS
+prev_meta_id = app_module.META_WA_PHONE_NUMBER_ID
+prev_twilio_sid = app_module.TWILIO_SID
+
+app_module.OTP_CONSOLE_FALLBACK = False
+app_module.SMTP_USER = None
+app_module.SMTP_PASS = None
+app_module.META_WA_PHONE_NUMBER_ID = None
+app_module.TWILIO_SID = None
+res_unconfigured = client.post("/api/auth/request-otp", json={"email": "unconfigured@example.com", "phone": "9876501235", "purpose": "signup"})
+assert res_unconfigured.status_code == 503, f"Expected 503 when OTP provider is unconfigured, got {res_unconfigured.status_code}"
+assert "demo_otp" not in (res_unconfigured.get_json() or {})
+
+app_module.OTP_CONSOLE_FALLBACK = True
+res_console = client.post("/api/auth/request-otp", json={"email": "console@example.com", "phone": "9876501236", "purpose": "signup"})
+assert res_console.status_code == 200, f"Expected 200 in console fallback mode, got {res_console.status_code}"
+console_data = res_console.get_json() or {}
+assert console_data.get("delivery_mode") == "server_console" and "demo_otp" not in console_data
+with app.app_context():
+    get_db().execute("DELETE FROM phone_otps WHERE email = ?", ("console@example.com",))
+    get_db().commit()
+
+app_module.OTP_CONSOLE_FALLBACK = prev_console
+app_module.SMTP_USER = prev_smtp_user
+app_module.SMTP_PASS = prev_smtp_pass
+app_module.META_WA_PHONE_NUMBER_ID = prev_meta_id
+app_module.TWILIO_SID = prev_twilio_sid
+print("✓ Phone OTP Generation, Email/Console Delivery & Security Binding: Passed")
+
+# 14. Order Confirmation Email Receipt on Checkout
+sent_receipts = []
+orig_smtp_send = app_module._send_smtp_email
+def _mock_smtp_send(to_email, subject, body_text):
+    sent_receipts.append((to_email, subject, body_text))
+    return True, None
+
+app_module._send_smtp_email = _mock_smtp_send
+try:
+    receipt_payload = {
+        "customer_name": "Test Buyer",
+        "customer_email": "buyer@example.com",
+        "customer_phone": "+91 98200 44556",
+        "delivery_address": "101 Test Street, Bandra",
+        "delivery_area": "Bandra West",
+        "delivery_city": "Mumbai",
+        "items": [{"id": order_item["id"], "quantity": 1}]
+    }
+    res_receipt = client.post("/api/orders", json=receipt_payload)
+    assert res_receipt.status_code == 201, f"Order receipt test failed: {res_receipt.data}"
+    rec_data = res_receipt.get_json()
+    assert rec_data["confirmation_email_sent"] is True
+    assert len(sent_receipts) == 1
+    assert sent_receipts[0][0] == "buyer@example.com"
+    assert rec_data["order_id"] in sent_receipts[0][1]
+    assert "Cash on Delivery" in sent_receipts[0][2]
+    print(f"✓ Order Confirmation Email Receipt: Verified for {rec_data['order_id']}")
+finally:
+    app_module._send_smtp_email = orig_smtp_send
+
 print("==================================================")
-print("  ALL 12 TESTS PASSED PERFECTLY!")
+print("  ALL 14 TESTS PASSED PERFECTLY!")
 print("==================================================")
