@@ -100,6 +100,8 @@ function configurePortalRoleUI() {
     tabVendors?.classList.add('hidden');
     tabRequests?.classList.add('hidden');
     tabCategories?.classList.add('hidden');
+    $('tabCouponsBtn')?.classList.add('hidden');
+    $('tabGeofenceBtn')?.classList.add('hidden');
     tabMyShop?.classList.remove('hidden');
 
     adminStats?.classList.add('hidden');
@@ -128,6 +130,8 @@ function configurePortalRoleUI() {
     tabVendors?.classList.remove('hidden');
     tabRequests?.classList.remove('hidden');
     tabCategories?.classList.remove('hidden');
+    $('tabCouponsBtn')?.classList.remove('hidden');
+    $('tabGeofenceBtn')?.classList.remove('hidden');
     tabMyShop?.classList.add('hidden');
 
     adminStats?.classList.remove('hidden');
@@ -298,7 +302,7 @@ async function loadAll() {
 // --- Tab Switching ---
 window.switchTab = function (tab) {
   currentTab = tab;
-  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories', 'ai'].forEach(t => {
+  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories', 'coupons', 'geofence', 'ai'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
     const sec = $(`${t}Section`);
     if (btn) btn.classList.toggle('active', t === tab);
@@ -307,6 +311,10 @@ window.switchTab = function (tab) {
 
   if (tab === 'ai') {
     loadAiSettings();
+  } else if (tab === 'geofence') {
+    loadDeliveryGeofenceSettings();
+  } else if (tab === 'coupons') {
+    loadCouponsAdmin();
   }
 
   $('vendorFormPage').classList.add('hidden');
@@ -314,7 +322,7 @@ window.switchTab = function (tab) {
 };
 
 function showPage(page) {
-  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -1092,6 +1100,194 @@ $('clearGeminiKeyBtn').onclick = async () => {
     alert(err.message);
   }
 };
+
+// --- Promo Coupons Management ---
+async function loadCouponsAdmin() {
+  const container = $('couponsAdminList');
+  if (!container) return;
+  try {
+    const list = await window.mmApiFetch('/coupons?all=1');
+    if (!list.length) {
+      container.innerHTML = '<div class="empty-state">No coupons created yet.</div>';
+      return;
+    }
+    container.innerHTML = `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Discount</th>
+              <th>Min Order</th>
+              <th>Description</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map(c => `
+              <tr>
+                <td><b style="color:#0b3d91;font-size:14px;">${escapeHtml(c.code)}</b></td>
+                <td>${c.discount_type === 'percent' ? `${c.discount_value}%${c.max_discount ? ` (up to ₹${c.max_discount})` : ''}` : `Flat ₹${c.discount_value}`}</td>
+                <td>₹${c.min_order || 0}</td>
+                <td>${escapeHtml(c.description || '')}</td>
+                <td><span style="padding:3px 9px;border-radius:12px;font-size:11px;font-weight:700;background:${c.active ? '#dcfce7' : '#fee2e2'};color:${c.active ? '#15803d' : '#b91c1c'};">${c.active ? 'ACTIVE' : 'PAUSED'}</span></td>
+                <td>
+                  <button type="button" class="secondary small" onclick="adminToggleCoupon('${escapeHtml(c.code)}')">${c.active ? 'Pause' : 'Activate'}</button>
+                  <button type="button" class="danger small" onclick="adminDeleteCoupon('${escapeHtml(c.code)}')">Delete</button>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    container.innerHTML = `<p style="color:#dc2626;">Could not load coupons: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+window.adminToggleCoupon = async code => {
+  try {
+    await window.mmApiFetch(`/coupons/${encodeURIComponent(code)}/toggle`, { method: 'PUT' });
+    loadCouponsAdmin();
+  } catch (err) { alert(err.message); }
+};
+
+window.adminDeleteCoupon = async code => {
+  if (!confirm(`Delete coupon ${code}?`)) return;
+  try {
+    await window.mmApiFetch(`/coupons/${encodeURIComponent(code)}`, { method: 'DELETE' });
+    loadCouponsAdmin();
+  } catch (err) { alert(err.message); }
+};
+
+if ($('saveCouponAdminBtn')) {
+  $('saveCouponAdminBtn').onclick = async () => {
+    const code = $('couponCodeAdminInput').value.trim().toUpperCase();
+    const discount_type = $('couponTypeAdminSelect').value;
+    const discount_value = parseFloat($('couponValueAdminInput').value);
+    const min_order = parseFloat($('couponMinOrderAdminInput').value) || 0;
+    const maxVal = $('couponMaxDiscAdminInput').value.trim();
+    const max_discount = maxVal ? parseFloat(maxVal) : null;
+    const description = $('couponDescAdminInput').value.trim();
+
+    if (!code || isNaN(discount_value) || discount_value <= 0) {
+      return alert('Please enter a valid coupon code and positive discount value.');
+    }
+    try {
+      await window.mmApiFetch('/coupons', {
+        method: 'POST',
+        body: { code, discount_type, discount_value, min_order, max_discount, description }
+      });
+      $('couponCodeAdminInput').value = '';
+      $('couponValueAdminInput').value = '';
+      $('couponDescAdminInput').value = '';
+      loadCouponsAdmin();
+      alert(`Coupon ${code} saved successfully!`);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+}
+
+// --- Delivery Geofence & Range Settings ---
+async function loadDeliveryGeofenceSettings() {
+  try {
+    const s = await window.mmApiFetch('/delivery/settings');
+    if ($('settingHubName')) $('settingHubName').value = s.hub_name || 'MAXMARKET Central Hub (Mumbai)';
+    if ($('settingHubLat')) $('settingHubLat').value = s.hub_lat ?? 19.0760;
+    if ($('settingHubLng')) $('settingHubLng').value = s.hub_lng ?? 72.8777;
+    if ($('settingMaxRadius')) $('settingMaxRadius').value = s.max_radius_km ?? 25.0;
+    if ($('settingRangeEnabled')) $('settingRangeEnabled').checked = !!s.range_enabled;
+    const msgEl = $('geofenceSaveMsg');
+    if (msgEl) msgEl.textContent = `Current: ${s.hub_name} (${s.hub_lat}, ${s.hub_lng}) · Max Radius: ${s.max_radius_km} km`;
+  } catch (err) {
+    console.warn('Geofence load error:', err);
+  }
+}
+
+if ($('detectAdminHubBtn')) {
+  $('detectAdminHubBtn').onclick = () => {
+    const msgEl = $('hubDetectMsg');
+    if (!navigator.geolocation) {
+      if (msgEl) msgEl.textContent = 'Geolocation is not supported by your browser.';
+      return;
+    }
+    if (msgEl) msgEl.textContent = 'Detecting current GPS coordinates…';
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        $('settingHubLat').value = pos.coords.latitude.toFixed(6);
+        $('settingHubLng').value = pos.coords.longitude.toFixed(6);
+        if (msgEl) msgEl.innerHTML = `<span style="color:#16a34a;font-weight:700;">✓ Updated to current GPS (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})</span>`;
+      },
+      err => {
+        if (msgEl) msgEl.innerHTML = `<span style="color:#dc2626;">GPS error: ${err.message}</span>`;
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+}
+
+if ($('saveDeliverySettingsBtn')) {
+  $('saveDeliverySettingsBtn').onclick = async () => {
+    const hubName = $('settingHubName').value.trim() || 'MAXMARKET Central Hub (Mumbai)';
+    const hubLat = parseFloat($('settingHubLat').value);
+    const hubLng = parseFloat($('settingHubLng').value);
+    const maxRadius = parseFloat($('settingMaxRadius').value);
+    const rangeEnabled = $('settingRangeEnabled').checked;
+
+    if (isNaN(hubLat) || isNaN(hubLng)) {
+      return alert('Please enter valid numerical latitude and longitude for the hub.');
+    }
+    if (isNaN(maxRadius) || maxRadius <= 0) {
+      return alert('Please enter a valid positive delivery radius in kilometers.');
+    }
+
+    try {
+      const res = await window.mmApiFetch('/delivery/settings', {
+        method: 'POST',
+        body: {
+          hub_name: hubName,
+          hub_lat: hubLat,
+          hub_lng: hubLng,
+          max_radius_km: maxRadius,
+          range_enabled: rangeEnabled
+        }
+      });
+      const msgEl = $('geofenceSaveMsg');
+      if (msgEl) msgEl.innerHTML = `<span style="color:#16a34a;font-weight:700;">✓ ${res.message}</span>`;
+      alert('Delivery geofence settings saved! Range: ' + maxRadius + ' km from ' + hubName);
+    } catch (err) {
+      alert('Error saving geofence: ' + err.message);
+    }
+  };
+}
+
+if ($('runLocationTestBtn')) {
+  $('runLocationTestBtn').onclick = async () => {
+    const lat = parseFloat($('testLatInput').value);
+    const lng = parseFloat($('testLngInput').value);
+    const resP = $('testLocationResult');
+    if (isNaN(lat) || isNaN(lng)) {
+      if (resP) resP.innerHTML = `<span style="color:#dc2626;">Please enter valid latitude and longitude.</span>`;
+      return;
+    }
+    try {
+      const chk = await window.mmApiFetch('/delivery/check-location', {
+        method: 'POST',
+        body: { latitude: lat, longitude: lng }
+      });
+      if (chk.allowed) {
+        resP.innerHTML = `<span style="color:#16a34a;">✅ ACCEPTED: Distance is ${chk.distance_km} km (Within ${chk.max_radius_km} km of ${chk.hub_name})</span>`;
+      } else {
+        resP.innerHTML = `<span style="color:#dc2626;">❌ REJECTED: Distance is ${chk.distance_km} km (Exceeds maximum ${chk.max_radius_km} km of ${chk.hub_name})</span>`;
+      }
+    } catch (err) {
+      if (resP) resP.innerHTML = `<span style="color:#dc2626;">Check failed: ${err.message}</span>`;
+    }
+  };
+}
 
 // Modal helpers
 function openModal(contentHtml) {

@@ -24,8 +24,10 @@
   <nav class="top-actions">
     <button class="icon-btn hidden" id="myStoreNav" title="Open Your Store Dashboard" style="color:#166534;font-weight:700;">🏪 <span>My Store</span></button>
     <button class="icon-btn" id="cartNav" title="Shopping Cart (Cash on Delivery)">🛒 <span>Cart (<b id="cartBadge">0</b>)</span></button>
-    <button class="icon-btn" id="myOrdersNav" title="My Orders">📦 <span>Orders</span></button>
-    <button class="icon-btn" id="likeNav" title="Liked items">♡ <span>Likes</span></button>
+    <button class="icon-btn" id="myOrdersNav" title="My Orders & Live Tracking">📦 <span>Orders</span></button>
+    <button class="icon-btn" id="wishlistNav" title="My Wishlist">❤️ <span>Wishlist (<b id="wishlistBadge">0</b>)</span></button>
+    <button class="icon-btn" id="compareNav" title="Compare Products">⚖️ <span>Compare (<b id="compareBadge">0</b>)</span></button>
+    <a href="/delivery.html" class="icon-btn" title="Delivery Partner Portal" style="text-decoration:none;color:var(--ink);">🛵 <span>Rider</span></a>
     <button class="profile-btn" id="profileBtn">
       <span class="avatar">👤</span>
       <span>Profile<small id="roleLabel">Sign in</small></span>
@@ -188,31 +190,89 @@
     <img class="brand-logo" src="assets/maxmarket-logo.jpeg" alt="MaxMarket — Shop Local • Support Local • Grow Together">
   </a>
   <span>Discover local. Shop thoughtfully. Cash on Delivery guaranteed.</span>
-  <button id="adminLink" class="footer-admin">Admin & Vendor portal ↗</button>
+  <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+    <a href="/profile.html" class="footer-admin" style="text-decoration:none;">👤 My Profile ↗</a>
+    <a href="/delivery.html" class="footer-admin" style="text-decoration:none;">🛵 Delivery Partner Portal ↗</a>
+    <button id="adminLink" class="footer-admin">Admin & Vendor portal ↗</button>
+  </div>
 </footer>
 </main>
 
 <div class="toast" id="toast" role="status"></div>
 
 <!-- Profile & Auth Dialog -->
-<dialog id="profileDialog" class="modal">
+<dialog id="profileDialog" class="modal" style="max-width:540px;">
   <form method="dialog"><button class="close" aria-label="Close">×</button></form>
   <span class="eyebrow dark">YOUR MAXMARKET ACCOUNT</span>
   <h2 id="profileHeading">Welcome to MAXMARKET</h2>
-  <div id="signedOutPanel">
-    <p>Sign in using your Firebase provider to sync your orders, saved items, delivery address, or vendor shop.</p>
-    <button type="button" class="primary full" id="customerGoogleBtn">Continue with Google (Firebase)</button>
-    <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email & password —</div>
-    <label>Email<input id="customerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
-    <label>Password<input id="customerPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
-    <button type="button" class="primary full" id="customerLoginBtn">Sign in with Firebase</button>
-    <button type="button" class="secondary full" id="customerSignupBtn">Create new account</button>
-    <p class="fineprint" id="customerAuthMsg">Secured by Firebase Authentication.</p>
-  </div>
-  <div id="signedInPanel" class="hidden">
-    <p id="customerWelcome"></p>
 
-    <!-- Vendor Store Quick Action in Profile -->
+  <div id="signedOutPanel">
+    <div style="display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px;">
+      <button type="button" id="tabAuthLoginBtn" style="flex:1;background:#0b3d91;color:white;border:0;padding:8px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Sign in</button>
+      <button type="button" id="tabAuthSignupBtn" style="flex:1;background:#f1f5f9;color:#334155;border:0;padding:8px;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;">Create Account (with GPS)</button>
+    </div>
+
+    <div id="authLoginSubpanel">
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Sign in to sync your wishlist, live Cash on Delivery orders, and doorstep address.</p>
+      <button type="button" class="primary full" id="customerGoogleBtn">Continue with Google (Firebase)</button>
+      <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email & password —</div>
+      <label>Email<input id="customerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
+      <label>Password<input id="customerPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
+      <button type="button" class="primary full" id="customerLoginBtn">Sign in with Firebase</button>
+    </div>
+
+    <div id="authSignupSubpanel" class="hidden">
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Exact GPS location is verified against our delivery radius. Out-of-range locations are rejected automatically.</p>
+      <label>Full Name *<input id="regNameInput" placeholder="e.g. Rohan Kapoor"></label>
+      <div class="checkout-grid">
+        <label>Email *<input id="regEmailInput" type="email" placeholder="you@example.com"></label>
+        <label>Password *<input id="regPasswordInput" type="password" placeholder="Min 6 characters"></label>
+      </div>
+      <label>Phone Number *<input id="regPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
+      <label>Delivery Address *<input id="regAddressInput" placeholder="Flat / House No., Street, Building"></label>
+      <div class="checkout-grid">
+        <label>Neighborhood Area<input id="regAreaInput" placeholder="e.g. Bandra West, Dadar"></label>
+        <label>City<input id="regCityInput" value="Mumbai" placeholder="City"></label>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin:10px 0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <b style="font-size:12px;color:#0b3d91;">📍 Exact GPS Delivery Location</b>
+          <button type="button" id="regDetectGpsBtn" class="secondary" style="font-size:11px;padding:5px 10px;margin:0;font-weight:700;">📍 Detect GPS</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px;">
+          <input id="regLatInput" type="number" step="any" placeholder="Latitude (e.g. 19.0760)" style="font-size:11px;padding:7px;margin:0;">
+          <input id="regLngInput" type="number" step="any" placeholder="Longitude (e.g. 72.8777)" style="font-size:11px;padding:7px;margin:0;">
+        </div>
+        <div id="regGeofenceStatus" style="font-size:11px;font-weight:700;color:#64748b;margin-top:4px;">
+          Click "Detect GPS" to verify your address is within our delivery zone.
+        </div>
+      </div>
+
+      <button type="button" class="primary full" id="customerSignupBtn" style="margin-top:6px;">Create Verified Account</button>
+    </div>
+
+    <p class="fineprint" id="customerAuthMsg" style="margin-top:10px;">Secured by Firebase Authentication & Local Geofence.</p>
+    <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #cbd5e1;text-align:center;">
+      <a href="/delivery.html" style="font-size:12px;color:#0b3d91;font-weight:700;text-decoration:none;">🛵 Are you a Delivery Partner? Open Rider Portal →</a>
+    </div>
+  </div>
+
+  <!-- Signed-In / My Profile Quick View -->
+  <div id="signedInPanel" class="hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:14px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div style="width:42px;height:42px;border-radius:50%;background:#0b3d91;color:white;display:grid;place-items:center;font-size:18px;font-weight:700;">👤</div>
+        <div>
+          <b id="profileDisplayName" style="font-size:14px;display:block;color:var(--ink);">Customer</b>
+          <small id="profileDisplayEmail" style="font-size:11px;color:var(--muted);"></small>
+          <span id="profileRoleBadge" style="display:inline-block;margin-top:3px;padding:2px 8px;border-radius:10px;background:#e0f2fe;color:#0369a1;font-size:10px;font-weight:800;">CUSTOMER</span>
+        </div>
+      </div>
+      <a href="/profile.html" style="font-size:11px;font-weight:700;color:#0b3d91;text-decoration:none;white-space:nowrap;">Full Page ↗</a>
+    </div>
+    <p id="customerWelcome" class="hidden"></p>
+
     <div id="vendorShopProfileBadge" class="hidden" style="background:#f0faf3;border:1px solid #b7e6c4;border-radius:8px;padding:12px;margin:10px 0;">
       <b style="color:#166534;font-size:13px;" id="profileShopName">🏪 Your Store is Live!</b>
       <p style="margin:4px 0 8px 0;font-size:11px;color:#1e4d2b;">Manage your product catalog, update prices/stock, and fulfill incoming Cash on Delivery orders.</p>
@@ -224,14 +284,86 @@
       <p style="margin:2px 0 0 0;font-size:11px;color:#7a2e0e;">Your shop enablement request is currently pending admin approval.</p>
     </div>
 
-    <label>Your full name<input id="customerNameInput" placeholder="Full name"></label>
-    <label>Phone (for COD orders)<input id="customerPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
-    <button type="button" class="primary full" id="saveCustomerProfileBtn">Save profile</button>
-    <button type="button" class="secondary full" id="viewMyOrdersBtn" style="margin-top:8px;">📦 View My Orders</button>
-    <button type="button" class="secondary full" id="customerLogoutBtn" style="margin-top:8px;">Sign out</button>
+    <h3 style="font-size:13px;margin:10px 0 6px;color:#0b3d91;">📋 Account & Delivery Details</h3>
+    <div class="checkout-grid">
+      <label>Full Name<input id="customerNameInput" placeholder="Full name"></label>
+      <label>Phone (COD)<input id="customerPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
+    </div>
+    <label>Street / Building Address<input id="customerAddressInput" placeholder="Flat No., Building Name, Street"></label>
+    <div class="checkout-grid">
+      <label>Area / Neighborhood<input id="customerAreaInput" placeholder="e.g. Bandra West, Dadar"></label>
+      <label>City<input id="customerCityInput" placeholder="City" value="Mumbai"></label>
+    </div>
+
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin:10px 0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <b style="font-size:12px;color:#0b3d91;">📍 Exact GPS Delivery Coordinates</b>
+        <button type="button" id="customerDetectGpsBtn" class="secondary" style="font-size:11px;padding:5px 10px;margin:0;font-weight:700;">📍 Auto-Detect GPS</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px;">
+        <input id="customerLatInput" type="number" step="any" placeholder="Latitude" style="font-size:11px;padding:7px;margin:0;">
+        <input id="customerLngInput" type="number" step="any" placeholder="Longitude" style="font-size:11px;padding:7px;margin:0;">
+      </div>
+      <div id="customerDeliveryZoneBanner" style="font-size:11px;font-weight:700;color:#64748b;margin-top:4px;">
+        Checking delivery range status…
+      </div>
+    </div>
+
+    <button type="button" class="primary full" id="saveCustomerProfileBtn" style="margin-top:8px;padding:12px;font-size:13px;font-weight:700;">
+      💾 Save Profile & Return to Home
+    </button>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+      <button type="button" class="secondary" id="viewMyOrdersBtn" style="margin:0;padding:9px;font-size:12px;">📦 View My Orders</button>
+      <button type="button" class="secondary" id="profileWishlistNavBtn" style="margin:0;padding:9px;font-size:12px;">❤️ My Wishlist</button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+      <a href="/profile.html" class="secondary" style="text-align:center;text-decoration:none;display:block;padding:9px;font-size:12px;color:var(--ink);font-weight:700;border:1px solid var(--line);border-radius:8px;">
+        👤 My Profile Page ↗
+      </a>
+      <a href="/delivery.html" class="secondary" style="text-align:center;text-decoration:none;display:block;padding:9px;font-size:12px;color:var(--ink);font-weight:700;border:1px solid var(--line);border-radius:8px;">
+        🛵 Rider Portal ↗
+      </a>
+    </div>
+
+    <button type="button" class="secondary full" id="customerLogoutBtn" style="margin-top:10px;">Sign out</button>
     <p class="fineprint" id="customerProfileMsg"></p>
   </div>
 </dialog>
+
+<!-- Wishlist Dialog -->
+<dialog id="wishlistDialog" class="modal" style="max-width:580px;">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <span class="eyebrow dark">YOUR SAVED PRODUCTS</span>
+  <h2>❤️ My Wishlist (<span id="wishlistModalCount">0</span>)</h2>
+  <p class="muted" style="font-size:12px;margin:0 0 12px;">Items you saved for later. Order anytime with Cash on Delivery.</p>
+  <div id="wishlistItemsContainer" style="max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;margin-bottom:14px;"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:12px;flex-wrap:wrap;gap:8px;">
+    <button type="button" class="secondary" id="clearWishlistBtn" style="margin:0;padding:8px 14px;font-size:12px;">Clear All</button>
+    <button type="button" class="primary" id="wishlistCloseBtn" style="margin:0;padding:8px 18px;font-size:12px;">Continue Shopping →</button>
+  </div>
+</dialog>
+
+<!-- Product Comparison Dialog -->
+<dialog id="compareDialog" class="modal" style="max-width:920px;width:95%;">
+  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+  <span class="eyebrow dark">PRODUCT COMPARISON</span>
+  <h2>⚖️ Compare Products (<span id="compareModalCount">0</span>)</h2>
+  <p class="muted" style="font-size:12px;margin:0 0 14px;">Side-by-side comparison of local prices, ratings, vendor origins, and availability.</p>
+  <div id="compareTableContainer" style="overflow-x:auto;max-height:60vh;border:1px solid var(--line);border-radius:12px;"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;flex-wrap:wrap;gap:8px;">
+    <button type="button" class="secondary" id="clearCompareBtn" style="margin:0;padding:8px 16px;font-size:12px;">Clear Comparison</button>
+    <button type="button" class="primary" id="compareCloseBtn" style="margin:0;padding:8px 20px;font-size:12px;">Back to Catalog →</button>
+  </div>
+</dialog>
+
+<!-- Floating Comparison Bar -->
+<div id="floatingCompareBar" class="hidden" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#0b3d91;color:white;padding:10px 20px;border-radius:30px;box-shadow:0 12px 36px rgba(11,61,145,0.35);z-index:90;display:flex;align-items:center;gap:14px;font-size:13px;">
+  <span>⚖️ Comparing <b id="floatingCompareCount">0</b> products</span>
+  <button type="button" id="openCompareModalBtn" style="background:#20a34a;color:#fff;border:0;padding:7px 16px;border-radius:20px;font-size:12px;font-weight:800;margin:0;cursor:pointer;">Compare Now ↗</button>
+  <button type="button" id="clearFloatingCompareBtn" style="background:transparent;border:0;color:#cbd5e1;font-size:16px;cursor:pointer;padding:0;margin:0;" title="Clear">✕</button>
+</div>
 
 <!-- Vendor Shop Request Dialog -->
 <dialog id="requestDialog" class="modal">
@@ -273,15 +405,33 @@
       <!-- Items dynamically populated -->
     </div>
 
+    <!-- Promo / Discount Coupons -->
+    <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0;">
+      <label style="font-size:12px;font-weight:700;color:#0b3d91;display:block;margin-bottom:6px;">🏷️ Have a Promo Coupon?</label>
+      <div style="display:flex;gap:8px;">
+        <input id="couponCodeInput" placeholder="Enter coupon code (e.g. LOCAL50)" style="flex:1;margin:0;padding:8px 10px;font-size:12px;text-transform:uppercase;">
+        <button type="button" id="applyCouponBtn" class="primary" style="margin:0;padding:8px 14px;font-size:12px;">Apply</button>
+      </div>
+      <div id="availableCouponChips" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"></div>
+      <div id="couponStatusMsg" style="font-size:11px;margin-top:6px;font-weight:600;"></div>
+    </div>
+
     <div class="cart-totals">
       <div class="row-total"><span>Items Subtotal</span><span id="cartSubtotalText">₹0.00</span></div>
+      <div class="row-total hidden" id="cartDiscountRow" style="color:#16a34a;font-weight:700;"><span>Promo Discount (<b id="appliedCouponBadge"></b>)</span><span id="cartDiscountText">-₹0.00</span></div>
       <div class="row-total"><span>Delivery Fee (Local)</span><span style="color:#166534;font-weight:700;">FREE</span></div>
       <div class="row-total"><span>Payment Method</span><span style="font-weight:700;color:var(--dark);">Cash on Delivery</span></div>
       <div class="grand-total"><span>Total Cash to Pay</span><span id="cartGrandTotalText">₹0.00</span></div>
     </div>
 
     <div class="checkout-form" style="margin-top:14px;">
-      <h3 style="font-size:14px;margin-bottom:8px;">Doorstep Delivery Address</h3>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="font-size:14px;margin:0;">Doorstep Delivery Address</h3>
+        <button type="button" id="checkoutGpsBtn" class="secondary" style="font-size:11px;padding:4px 10px;margin:0;font-weight:700;">📍 Verify GPS Range</button>
+      </div>
+      <div id="checkoutGpsStatus" style="font-size:11px;margin-bottom:8px;color:var(--muted);"></div>
+      <input type="hidden" id="checkoutLatInput">
+      <input type="hidden" id="checkoutLngInput">
       <label>Recipient Name *<input required id="codCustomerName" placeholder="Full name of person receiving order"></label>
       <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
       <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. Flat 302, Green Heights, SV Road"></label>
@@ -318,13 +468,14 @@
 </dialog>
 
 <!-- Customer Orders History Dialog -->
-<dialog id="myOrdersDialog" class="modal orders-modal" style="max-width:560px;">
+<dialog id="myOrdersDialog" class="modal orders-modal" style="max-width:640px;width:95%;">
   <form method="dialog"><button class="close" aria-label="Close">×</button></form>
-  <span class="eyebrow dark">YOUR ORDER HISTORY</span>
+  <span class="eyebrow dark">YOUR ORDER HISTORY & LIVE TRACKING</span>
   <h2>Cash on Delivery Orders</h2>
-  <div id="orderPhoneFilterRow" style="margin-bottom:12px;display:flex;gap:8px;">
-    <input id="orderLookupPhone" type="tel" placeholder="Search orders by phone number…" style="flex:1;">
-    <button type="button" class="primary" id="lookupOrdersBtn" style="padding:8px 14px;font-size:12px;">Search</button>
+  <div id="orderPhoneFilterRow" style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;">
+    <input id="orderLookupPhone" type="text" placeholder="Search by Phone or Order ID (e.g. COD-20261201-5510)…" style="flex:1;min-width:200px;">
+    <button type="button" class="primary" id="lookupOrdersBtn" style="padding:8px 14px;font-size:12px;margin:0;">Track / Search</button>
+    <button type="button" class="secondary" id="refreshOrdersBtn" style="padding:8px 12px;font-size:12px;margin:0;">↻ Refresh</button>
   </div>
   <div id="ordersListContainer" class="orders-list">
     <p class="muted">Loading orders…</p>

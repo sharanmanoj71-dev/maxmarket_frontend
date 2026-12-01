@@ -47,6 +47,9 @@
     </div>
     <div style="display:flex;align-items:center;gap:12px;">
       <span id="rolePill" style="background:#e0f2fe;color:#0369a1;padding:5px 12px;border-radius:20px;font-size:12px;font-weight:700;">Role: Admin</span>
+      <a href="/delivery.html" target="_blank" class="secondary" style="text-decoration:none;padding:9px 15px;border-radius:8px;font-size:13px;font-weight:700;display:inline-block;background:#f1f5f9;color:#334155;">
+        🛵 Rider Portal ↗
+      </a>
       <a href="/" target="_blank" class="secondary" style="text-decoration:none;padding:9px 15px;border-radius:8px;font-size:13px;font-weight:700;display:inline-block;background:#f1f5f9;color:#334155;">
         View Storefront ↗
       </a>
@@ -83,6 +86,8 @@
       </button>
       <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop Profile</button>
       <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
+      <button class="tab-btn" id="tabCouponsBtn" onclick="switchTab('coupons')">🎟️ Promo Coupons</button>
+      <button class="tab-btn" id="tabGeofenceBtn" onclick="switchTab('geofence')">📍 Delivery Geofence & Range</button>
       <button class="tab-btn" id="tabAiBtn" onclick="switchTab('ai')">🤖 AI Engine & Settings</button>
     </nav>
 
@@ -234,6 +239,98 @@
           <button type="button" id="clearGeminiKeyBtn" class="secondary" style="white-space:nowrap;padding:9px 15px;font-size:12px;">Clear</button>
         </div>
         <p id="geminiKeyStatusMsg" style="font-size:11px;margin-top:8px;color:#64748b;"></p>
+      </div>
+    </section>
+
+    <!-- TAB 8: Promo Coupons Section -->
+    <section class="card hidden" id="couponsSection">
+      <div class="row section-head">
+        <div>
+          <h2>🎟️ Promo & Discount Coupons</h2>
+          <p class="muted">Create and manage Cash on Delivery promo codes shown to shoppers during checkout.</p>
+        </div>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin-top:14px;">
+        <h3 style="margin:0 0 12px;font-size:14px;color:#0b3d91;">Create New Promo Coupon</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:10px;">
+          <input id="couponCodeAdminInput" placeholder="Code * (e.g. SAVE25)" style="margin:0;text-transform:uppercase;">
+          <select id="couponTypeAdminSelect" style="margin:0;">
+            <option value="percent">Percentage (%)</option>
+            <option value="flat">Flat Amount (₹)</option>
+          </select>
+          <input id="couponValueAdminInput" type="number" step="1" min="1" placeholder="Value * (e.g. 15 or 50)" style="margin:0;">
+          <input id="couponMinOrderAdminInput" type="number" step="1" min="0" placeholder="Min Order ₹ (e.g. 200)" style="margin:0;">
+          <input id="couponMaxDiscAdminInput" type="number" step="1" min="0" placeholder="Max Cap ₹ (optional)" style="margin:0;">
+        </div>
+        <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;">
+          <input id="couponDescAdminInput" placeholder="Short customer description (e.g. 15% off on weekend orders)" style="flex:1;margin:0;min-width:220px;">
+          <button type="button" id="saveCouponAdminBtn" class="primary" style="margin:0;">➕ Save Coupon</button>
+        </div>
+      </div>
+
+      <div id="couponsAdminList" style="margin-top:18px;">
+        <p class="muted">Loading promo coupons…</p>
+      </div>
+    </section>
+
+    <!-- TAB 9: Delivery Geofence & Range Settings -->
+    <section class="card hidden" id="geofenceSection">
+      <div class="row section-head">
+        <div>
+          <h2>📍 Delivery Geofence & Range Settings</h2>
+          <p class="muted">Configure your central store hub coordinates and maximum serviceable delivery radius. Customers and orders located outside this range will be rejected.</p>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:20px;margin-top:16px;">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:20px;">
+          <h3 style="font-size:14px;color:#0b3d91;margin:0 0 12px;">🏢 Central Hub Coordinates</h3>
+          <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub / Store Center Name</label>
+          <input id="settingHubName" placeholder="e.g. MAXMARKET Central Hub (Mumbai)" style="width:100%;margin-bottom:12px;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+            <div>
+              <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub Latitude</label>
+              <input id="settingHubLat" type="number" step="any" placeholder="19.0760" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+            </div>
+            <div>
+              <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub Longitude</label>
+              <input id="settingHubLng" type="number" step="any" placeholder="72.8777" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+            </div>
+          </div>
+
+          <button type="button" id="detectAdminHubBtn" class="secondary" style="font-size:12px;width:100%;margin-bottom:8px;padding:9px;">
+            📍 Use Admin Current GPS Location as Hub
+          </button>
+          <p id="hubDetectMsg" style="font-size:11px;color:#64748b;margin:0;"></p>
+        </div>
+
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:20px;">
+          <h3 style="font-size:14px;color:#0b3d91;margin:0 0 12px;">📏 Maximum Delivery Radius & Enforcement</h3>
+          <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Delivery Radius (Kilometers)</label>
+          <input id="settingMaxRadius" type="number" step="0.5" min="1" max="500" placeholder="25.0" style="width:100%;margin-bottom:14px;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+
+          <label style="display:flex;align-items:center;gap:10px;font-size:12px;font-weight:700;margin-bottom:16px;cursor:pointer;">
+            <input type="checkbox" id="settingRangeEnabled" checked style="width:18px;height:18px;cursor:pointer;">
+            <span>Enforce strict range (Reject customers & orders outside radius)</span>
+          </label>
+
+          <button type="button" id="saveDeliverySettingsBtn" class="primary" style="width:100%;padding:11px;font-weight:700;font-size:13px;">
+            💾 Save Delivery Geofence Settings
+          </button>
+          <p id="geofenceSaveMsg" style="font-size:11px;margin-top:8px;text-align:center;color:#64748b;"></p>
+        </div>
+      </div>
+
+      <div style="background:#f0f7ff;border:1px solid #bfdbfe;border-radius:12px;padding:16px;margin-top:16px;">
+        <h3 style="font-size:13px;color:#1e40af;margin:0 0 8px;">🧪 Test Customer Location Against Active Geofence</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <input id="testLatInput" type="number" step="any" placeholder="Customer Lat (e.g. 19.0800)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
+          <input id="testLngInput" type="number" step="any" placeholder="Customer Lng (e.g. 72.8800)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
+          <button type="button" id="runLocationTestBtn" class="secondary" style="padding:8px 16px;font-size:12px;">Check Range</button>
+          <span id="testLocationResult" style="font-size:12px;font-weight:700;"></span>
+        </div>
       </div>
     </section>
 

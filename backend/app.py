@@ -6,6 +6,7 @@ import time
 import base64
 import sqlite3
 import datetime
+import math
 from urllib.parse import quote_plus
 from flask import Flask, request, jsonify, send_from_directory, g
 from flask_cors import CORS
@@ -189,10 +190,93 @@ def init_db():
     """)
 
     # Migrations for existing tables
-    try:
-        cursor.execute("ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT")
-    except Exception:
-        pass
+    for col_sql in [
+        "ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT",
+        "ALTER TABLE users ADD COLUMN address TEXT",
+        "ALTER TABLE orders ADD COLUMN delivery_partner_id TEXT",
+        "ALTER TABLE orders ADD COLUMN delivery_partner_name TEXT",
+        "ALTER TABLE orders ADD COLUMN delivery_partner_phone TEXT",
+        "ALTER TABLE orders ADD COLUMN accepted_at TEXT",
+        "ALTER TABLE orders ADD COLUMN picked_up_at TEXT",
+        "ALTER TABLE orders ADD COLUMN delivered_at TEXT",
+        "ALTER TABLE orders ADD COLUMN delivery_latitude REAL",
+        "ALTER TABLE orders ADD COLUMN delivery_longitude REAL",
+        "ALTER TABLE orders ADD COLUMN coupon_code TEXT",
+        "ALTER TABLE orders ADD COLUMN discount_amount REAL DEFAULT 0.0",
+        "ALTER TABLE orders ADD COLUMN subtotal_amount REAL DEFAULT 0.0"
+    ]:
+        try:
+            cursor.execute(col_sql)
+        except Exception:
+            pass
+
+    # App Settings Table (Geofence & AI Config)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+
+    # Product Reviews & Ratings Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS product_reviews (
+            id TEXT PRIMARY KEY,
+            product_id TEXT NOT NULL,
+            user_id TEXT,
+            user_name TEXT NOT NULL,
+            rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+            comment TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        )
+    """)
+
+    # Promo / Discount Coupons Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS coupons (
+            code TEXT PRIMARY KEY,
+            discount_type TEXT NOT NULL DEFAULT 'percent',
+            discount_value REAL NOT NULL DEFAULT 0.0,
+            min_order REAL NOT NULL DEFAULT 0.0,
+            max_discount REAL,
+            description TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+
+    # Seed Default Delivery Geofence Settings (Mumbai Hub, 25km radius)
+    default_delivery_settings = [
+        ("delivery_hub_name", "MAXMARKET Central Hub (Mumbai)"),
+        ("delivery_hub_lat", "19.0760"),
+        ("delivery_hub_lng", "72.8777"),
+        ("delivery_max_radius_km", "25.0"),
+        ("delivery_range_enabled", "true")
+    ]
+    cursor.executemany("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", default_delivery_settings)
+
+    # Seed Demo Delivery Partners
+    seed_delivery_partners = [
+        ("rider-arjun-1", "arjun.rider@maxmarket.local", "Arjun Verma (Mumbai Rider)", "+91 98200 88771", "delivery_partner", "Dadar", "Mumbai", 19.0178, 72.8478),
+        ("rider-sanjay-2", "sanjay.rider@maxmarket.local", "Sanjay Patil (Suburbs Rider)", "+91 98200 88772", "delivery_partner", "Bandra", "Mumbai", 19.0596, 72.8295)
+    ]
+    cursor.executemany("""
+        INSERT OR IGNORE INTO users (id, email, full_name, phone, role, area, city, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, seed_delivery_partners)
+
+    # Seed Default Promo Coupons
+    seed_coupons = [
+        ("WELCOME10", "percent", 10.0, 200.0, 150.0, "10% off (up to ₹150) on orders ₹200+", 1),
+        ("LOCAL50", "flat", 50.0, 300.0, 50.0, "Flat ₹50 instant off on orders ₹300+", 1),
+        ("FRESH20", "percent", 20.0, 500.0, 200.0, "20% off (up to ₹200) on fresh orders ₹500+", 1)
+    ]
+    cursor.executemany("""
+        INSERT OR IGNORE INTO coupons (code, discount_type, discount_value, min_order, max_discount, description, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, seed_coupons)
     # Seed Categories (Insert or ignore)
     seed_categories = [
         ("cat-groceries", "Groceries", "Fresh farm staples, spices, pulses, rice and daily cooking necessities", "🥬"),
@@ -376,6 +460,57 @@ def init_db():
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, sample_orders)
 
+    # Seed an unclaimed ready-for-pickup order for Delivery Partner pool
+    cursor.execute("""
+        INSERT OR IGNORE INTO orders (
+            id, customer_id, customer_name, customer_email, customer_phone,
+            delivery_address, delivery_area, delivery_city, notes,
+            payment_method, payment_status, order_status,
+            subtotal_amount, discount_amount, coupon_code, total_amount,
+            delivery_latitude, delivery_longitude, items_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Confirmed', ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        "COD-20261201-5510",
+        "cust-ananya-5",
+        "Ananya Deshmukh",
+        "ananya.d@example.com",
+        "+91 98211 33445",
+        "401 Breeze Apartments, Pali Hill",
+        "Bandra West",
+        "Mumbai",
+        "Ring bell twice. Keep change for ₹1000 note.",
+        740.0,
+        50.0,
+        "LOCAL50",
+        690.0,
+        19.0605,
+        72.8280,
+        json.dumps([
+            {"product_id": "prod-1", "name": "Organic Alphonso Mangoes (1 Dozen)", "price": 650.0, "quantity": 1, "unit": "box", "vendor_name": "Green Basket Organics"},
+            {"product_id": "prod-2", "name": "Fresh Farm Spinach & Methi Bundle", "price": 45.0, "quantity": 2, "unit": "bundle", "vendor_name": "Green Basket Organics"}
+        ])
+    ))
+
+    # Seed Product Reviews & Ratings
+    seed_reviews = [
+        ("rev-1", "prod-1", "cust-pooja-1", "Pooja Trivedi", 5, "Super sweet authentic Devgad Alphonso mangoes! Arrived fresh via Cash on Delivery."),
+        ("rev-2", "prod-1", "cust-sneha-4", "Sneha Nair", 5, "Aromatic and naturally ripened. Best mangoes in Bandra this season."),
+        ("rev-3", "prod-4", "cust-rohan-2", "Rohan Kapoor", 5, "Crispy crust and soft tangy crumb inside. Warm straight from City Fresh Bakery!"),
+        ("rev-4", "prod-5", "cust-ananya-5", "Ananya Deshmukh", 4, "Very soft malai paneer, great for paneer butter masala."),
+        ("rev-5", "prod-7", "cust-vikram-3", "Vikram Malhotra", 5, "Surprising bass clarity and ANC works smoothly on Mumbai local commute."),
+        ("rev-6", "prod-f1", "cust-pooja-1", "Pooja Trivedi", 5, "Rich kaju katli without excess sugar. Pure desi ghee taste."),
+        ("rev-7", "prod-d1", "cust-rohan-2", "Rohan Kapoor", 5, "Delivered chilled in a glass bottle early morning. Rich creamy top."),
+        ("rev-8", "prod-h1", "cust-ananya-5", "Ananya Deshmukh", 4, "Lovely handcrafted terracotta finish, looks gorgeous on my balcony."),
+        ("rev-9", "prod-b1", "cust-pooja-1", "Pooja Trivedi", 5, "Just two drops give an overnight glow. Authentic saffron scent."),
+        ("rev-10", "prod-e2", "cust-vikram-3", "Vikram Malhotra", 5, "Beautiful walnut wood look and rich warm audio fill my living room."),
+        ("rev-11", "prod-fa1", "cust-rohan-2", "Rohan Kapoor", 5, "Very breathable pure khadi cotton, ideal for Mumbai weather."),
+        ("rev-12", "prod-6", "cust-sneha-4", "Sneha Nair", 5, "Fudgy Belgian dark chocolate, not overly sweet. Ordered twice already!")
+    ]
+    cursor.executemany("""
+        INSERT OR IGNORE INTO product_reviews (id, product_id, user_id, user_name, rating, comment)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, seed_reviews)
+
     conn.commit()
     conn.close()
 
@@ -424,6 +559,28 @@ def verify_firebase_id_token(id_token):
                 "name": v["owner_name"] or v["name"],
                 "role": "vendor"
             }
+
+    # Check for delivery partner tokens
+    if id_token.startswith("DELIVERY_TOKEN_"):
+        rider_id = id_token.replace("DELIVERY_TOKEN_", "").strip()
+        conn = sqlite3.connect(DATABASE_PATH)
+        conn.row_factory = sqlite3.Row
+        u = conn.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+        conn.close()
+        if u:
+            return {
+                "uid": u["id"],
+                "email": u["email"],
+                "name": u["full_name"],
+                "phone": u["phone"],
+                "role": "delivery_partner"
+            }
+        return {
+            "uid": rider_id,
+            "email": f"{rider_id}@maxmarket.local",
+            "name": "Delivery Partner",
+            "role": "delivery_partner"
+        }
 
     if not JWT_AVAILABLE:
         try:
@@ -541,6 +698,69 @@ def get_current_user_from_request():
         "vendor_request": dict(req_row) if req_row else None
     }
 
+# --- Delivery Geofence & Coupon Helpers ---
+def haversine_distance(lat1, lon1, lat2, lon2):
+    """Calculates great-circle distance between two GPS coordinates in kilometers."""
+    try:
+        lat1, lon1, lat2, lon2 = float(lat1), float(lon1), float(lat2), float(lon2)
+        R = 6371.0
+        dlat = math.radians(lat2 - lat1)
+        dlon = math.radians(lon2 - lon1)
+        a = math.sin(dlat / 2.0)**2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0)**2
+        c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+        return R * c
+    except Exception:
+        return 99999.0
+
+def get_delivery_geofence_settings(db):
+    rows = db.execute("SELECT key, value FROM app_settings WHERE key LIKE 'delivery_%'").fetchall()
+    settings = {r["key"]: r["value"] for r in rows}
+    return {
+        "hub_name": settings.get("delivery_hub_name", "MAXMARKET Central Hub (Mumbai)"),
+        "hub_lat": float(settings.get("delivery_hub_lat", 19.0760)),
+        "hub_lng": float(settings.get("delivery_hub_lng", 72.8777)),
+        "max_radius_km": float(settings.get("delivery_max_radius_km", 25.0)),
+        "range_enabled": settings.get("delivery_range_enabled", "true").lower() in ("true", "1", "yes")
+    }
+
+def validate_location_range(db, lat, lon):
+    settings = get_delivery_geofence_settings(db)
+    if not settings["range_enabled"] or lat is None or lon is None:
+        return True, 0.0, settings
+    try:
+        dist = haversine_distance(settings["hub_lat"], settings["hub_lng"], lat, lon)
+        if dist > settings["max_radius_km"]:
+            return False, dist, settings
+        return True, dist, settings
+    except Exception:
+        return True, 0.0, settings
+
+def evaluate_coupon(db, raw_code, subtotal):
+    """Validates a promo code against subtotal and returns (valid, discount_amount, msg, coupon_dict)."""
+    code = (raw_code or "").strip().upper()
+    if not code:
+        return False, 0.0, "Please enter a promo code", None
+    row = db.execute("SELECT * FROM coupons WHERE upper(code) = ?", (code,)).fetchone()
+    if not row:
+        return False, 0.0, f"Promo code '{code}' was not found.", None
+    c = dict(row)
+    if not c.get("active"):
+        return False, 0.0, f"Promo code '{code}' is currently inactive.", c
+    min_order = float(c.get("min_order") or 0.0)
+    if subtotal < min_order:
+        return False, 0.0, f"Minimum order of ₹{min_order:.0f} required for '{code}'.", c
+    d_type = c.get("discount_type") or "percent"
+    d_val = float(c.get("discount_value") or 0.0)
+    if d_type == "percent":
+        discount = subtotal * (d_val / 100.0)
+        max_d = c.get("max_discount")
+        if max_d is not None and float(max_d) > 0:
+            discount = min(discount, float(max_d))
+    else:
+        discount = d_val
+    discount = round(min(discount, subtotal), 2)
+    return True, discount, f"Coupon '{code}' applied! You save ₹{discount:.2f}.", c
+
 # ==================== API ENDPOINTS ====================
 
 @app.route("/api/health", methods=["GET"])
@@ -599,15 +819,19 @@ def auth_verify_token():
             db.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
             db.commit()
 
+    row_dict = dict(row) if row else {}
     return jsonify({
         "user": {
             "uid": uid,
             "email": email,
-            "full_name": row["full_name"] or user_info.get("name") or "",
-            "phone": row["phone"] or "",
+            "full_name": row_dict.get("full_name") or user_info.get("name") or "",
+            "phone": row_dict.get("phone") or "",
             "role": role,
-            "area": row["area"] or "",
-            "city": row["city"] or "",
+            "address": row_dict.get("address") or "",
+            "area": row_dict.get("area") or "",
+            "city": row_dict.get("city") or "",
+            "latitude": row_dict.get("latitude"),
+            "longitude": row_dict.get("longitude"),
             "vendor": dict(vendor_row) if vendor_row else None,
             "has_approved_shop": bool(vendor_row),
             "vendor_request": dict(req_row) if req_row else None
@@ -696,13 +920,47 @@ def customer_profile():
         res["has_approved_shop"] = user.get("has_approved_shop", False)
         res["vendor"] = user.get("vendor")
         res["vendor_request"] = user.get("vendor_request")
+        if res.get("latitude") is not None and res.get("longitude") is not None:
+            allowed, dist, settings = validate_location_range(db, res["latitude"], res["longitude"])
+            res["delivery_zone"] = {
+                "allowed": allowed,
+                "distance_km": round(dist, 2),
+                "max_radius_km": settings["max_radius_km"],
+                "hub_name": settings["hub_name"],
+                "range_enabled": settings["range_enabled"]
+            }
         return jsonify(res)
 
     data = request.get_json() or {}
+    lat = data.get("latitude")
+    lng = data.get("longitude")
+
+    # Geofence Validation: Reject registration or profile update if location is out of range set by Admin
+    if lat is not None and lng is not None and str(lat).strip() != "" and str(lng).strip() != "":
+        try:
+            lat = float(lat)
+            lng = float(lng)
+            allowed, dist, settings = validate_location_range(db, lat, lng)
+            if not allowed and settings["range_enabled"]:
+                return jsonify({
+                    "error": f"Delivery Out of Range: Your location is {dist:.1f} km away from our hub, which exceeds our maximum delivery radius of {settings['max_radius_km']:.1f} km ({settings['hub_name']}). We currently cannot service this address.",
+                    "distance_km": round(dist, 2),
+                    "max_radius_km": settings["max_radius_km"],
+                    "hub_name": settings["hub_name"],
+                    "out_of_range": True
+                }), 400
+        except (ValueError, TypeError):
+            lat = None
+            lng = None
+    else:
+        lat = None
+        lng = None
+
     db.execute("""
         UPDATE users
         SET full_name = coalesce(?, full_name),
             phone = coalesce(?, phone),
+            address = coalesce(?, address),
             area = coalesce(?, area),
             city = coalesce(?, city),
             latitude = coalesce(?, latitude),
@@ -713,15 +971,28 @@ def customer_profile():
     """, (
         data.get("full_name"),
         data.get("phone"),
+        data.get("address"),
         data.get("area"),
         data.get("city"),
-        data.get("latitude"),
-        data.get("longitude"),
+        lat,
+        lng,
         data.get("location_source"),
         user["uid"]
     ))
     db.commit()
-    return jsonify({"message": "Profile updated successfully"})
+
+    updated_row = db.execute("SELECT * FROM users WHERE id = ?", (user["uid"],)).fetchone()
+    res = dict(updated_row) if updated_row else {}
+    if res.get("latitude") is not None and res.get("longitude") is not None:
+        allowed, dist, settings = validate_location_range(db, res["latitude"], res["longitude"])
+        res["delivery_zone"] = {
+            "allowed": allowed,
+            "distance_km": round(dist, 2),
+            "max_radius_km": settings["max_radius_km"],
+            "hub_name": settings["hub_name"],
+            "range_enabled": settings["range_enabled"]
+        }
+    return jsonify({"message": "Profile updated successfully", "user": res})
 
 @app.route("/api/customer/saved", methods=["GET", "POST"])
 def customer_saved():
@@ -1149,10 +1420,17 @@ def handle_products():
             SELECT p.*,
                    c.name as category_name,
                    v.name as vendor_name,
-                   v.city as vendor_city
+                   v.city as vendor_city,
+                   COALESCE(rv.avg_rating, 0) as avg_rating,
+                   COALESCE(rv.review_count, 0) as review_count
             FROM products p
             LEFT JOIN categories c ON p.category_id = c.id
             LEFT JOIN vendors v ON p.vendor_id = v.id
+            LEFT JOIN (
+                SELECT product_id, ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as review_count
+                FROM product_reviews
+                GROUP BY product_id
+            ) rv ON p.id = rv.product_id
             WHERE p.status != 'deleted'
         """
         params = []
@@ -1223,10 +1501,17 @@ def handle_products():
 def handle_single_product(id):
     db = get_db()
     row = db.execute("""
-        SELECT p.*, c.name as category_name, v.name as vendor_name, v.city as vendor_city
+        SELECT p.*, c.name as category_name, v.name as vendor_name, v.city as vendor_city,
+               COALESCE(rv.avg_rating, 0) as avg_rating,
+               COALESCE(rv.review_count, 0) as review_count
         FROM products p
         LEFT JOIN categories c ON p.category_id = c.id
         LEFT JOIN vendors v ON p.vendor_id = v.id
+        LEFT JOIN (
+            SELECT product_id, ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as review_count
+            FROM product_reviews
+            GROUP BY product_id
+        ) rv ON p.id = rv.product_id
         WHERE p.id = ?
     """, (id,)).fetchone()
     if not row:
@@ -1283,6 +1568,158 @@ def handle_single_product(id):
     ))
     db.commit()
     return jsonify({"message": "Product updated successfully"})
+
+# --- Product Reviews & Ratings ---
+@app.route("/api/products/<product_id>/reviews", methods=["GET", "POST"])
+def handle_product_reviews(product_id):
+    db = get_db()
+    prod = db.execute("SELECT id, name FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not prod:
+        return jsonify({"error": "Product not found"}), 404
+
+    if request.method == "GET":
+        rows = db.execute("""
+            SELECT * FROM product_reviews
+            WHERE product_id = ?
+            ORDER BY created_at DESC
+        """, (product_id,)).fetchall()
+        reviews = [dict(r) for r in rows]
+        count = len(reviews)
+        avg = round(sum(r["rating"] for r in reviews) / count, 1) if count > 0 else 0.0
+        return jsonify({
+            "product_id": product_id,
+            "avg_rating": avg,
+            "review_count": count,
+            "reviews": reviews
+        })
+
+    data = request.get_json() or {}
+    try:
+        rating = int(data.get("rating") or 0)
+    except (TypeError, ValueError):
+        rating = 0
+    if rating < 1 or rating > 5:
+        return jsonify({"error": "Please select a rating between 1 and 5 stars"}), 400
+
+    comment = (data.get("comment") or "").strip()
+    user = get_current_user_from_request()
+    user_id = user["uid"] if user else None
+    user_name = (
+        (user.get("full_name") or user.get("email") or "").split("@")[0] if user else ""
+    ) or (data.get("user_name") or "").strip() or "Verified Local Shopper"
+
+    rev_id = "rev-" + str(uuid.uuid4())[:8]
+    db.execute("""
+        INSERT INTO product_reviews (id, product_id, user_id, user_name, rating, comment)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (rev_id, product_id, user_id, user_name, rating, comment))
+    db.commit()
+
+    stats = db.execute("""
+        SELECT ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as review_count
+        FROM product_reviews WHERE product_id = ?
+    """, (product_id,)).fetchone()
+    new_rev = db.execute("SELECT * FROM product_reviews WHERE id = ?", (rev_id,)).fetchone()
+
+    return jsonify({
+        "message": "Thank you for your review!",
+        "review": dict(new_rev),
+        "avg_rating": stats["avg_rating"] or 0.0,
+        "review_count": stats["review_count"] or 0
+    }), 201
+
+# --- Promo / Discount Coupons ---
+@app.route("/api/coupons", methods=["GET", "POST"])
+def handle_coupons():
+    db = get_db()
+    if request.method == "GET":
+        show_all = request.args.get("all") == "1"
+        if show_all:
+            user = get_current_user_from_request()
+            if user and user["role"] == "admin":
+                rows = db.execute("SELECT * FROM coupons ORDER BY created_at DESC").fetchall()
+                return jsonify([dict(r) for r in rows])
+        rows = db.execute("SELECT * FROM coupons WHERE active = 1 ORDER BY created_at DESC").fetchall()
+        return jsonify([dict(r) for r in rows])
+
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    data = request.get_json() or {}
+    code = (data.get("code") or "").strip().upper()
+    if not code or len(code) < 3:
+        return jsonify({"error": "Coupon code must be at least 3 characters"}), 400
+
+    discount_type = data.get("discount_type") if data.get("discount_type") in ("percent", "flat") else "percent"
+    discount_value = float(data.get("discount_value") or 0)
+    min_order = float(data.get("min_order") or 0)
+    max_discount = float(data["max_discount"]) if data.get("max_discount") not in (None, "") else None
+    description = (data.get("description") or "").strip() or (
+        f"{discount_value:.0f}% off" if discount_type == "percent" else f"Flat ₹{discount_value:.0f} off"
+    )
+
+    if discount_value <= 0:
+        return jsonify({"error": "Discount value must be greater than 0"}), 400
+
+    db.execute("""
+        INSERT INTO coupons (code, discount_type, discount_value, min_order, max_discount, description, active)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT(code) DO UPDATE SET
+            discount_type = excluded.discount_type,
+            discount_value = excluded.discount_value,
+            min_order = excluded.min_order,
+            max_discount = excluded.max_discount,
+            description = excluded.description,
+            active = 1
+    """, (code, discount_type, discount_value, min_order, max_discount, description))
+    db.commit()
+    return jsonify({"message": f"Coupon '{code}' saved successfully!", "code": code}), 201
+
+@app.route("/api/coupons/<code>/toggle", methods=["PUT"])
+def toggle_coupon(code):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    db = get_db()
+    row = db.execute("SELECT * FROM coupons WHERE upper(code) = ?", (code.upper(),)).fetchone()
+    if not row:
+        return jsonify({"error": "Coupon not found"}), 404
+    new_active = 0 if row["active"] else 1
+    db.execute("UPDATE coupons SET active = ? WHERE upper(code) = ?", (new_active, code.upper()))
+    db.commit()
+    return jsonify({"message": f"Coupon '{code.upper()}' is now {'active' if new_active else 'paused'}.", "active": bool(new_active)})
+
+@app.route("/api/coupons/<code>", methods=["DELETE"])
+def delete_coupon(code):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    db = get_db()
+    db.execute("DELETE FROM coupons WHERE upper(code) = ?", (code.upper(),))
+    db.commit()
+    return jsonify({"message": f"Coupon '{code.upper()}' deleted."})
+
+@app.route("/api/coupons/validate", methods=["POST"])
+def validate_coupon_endpoint():
+    db = get_db()
+    data = request.get_json() or {}
+    code = data.get("code") or ""
+    try:
+        subtotal = float(data.get("subtotal") or 0.0)
+    except (TypeError, ValueError):
+        subtotal = 0.0
+    valid, discount, msg, c = evaluate_coupon(db, code, subtotal)
+    if not valid:
+        return jsonify({"valid": False, "error": msg, "discount_amount": 0.0, "final_total": round(subtotal, 2)}), 400
+    return jsonify({
+        "valid": True,
+        "code": c["code"],
+        "discount_amount": discount,
+        "subtotal": round(subtotal, 2),
+        "final_total": round(max(0.0, subtotal - discount), 2),
+        "message": msg
+    })
 
 # --- Orders (Cash on Delivery ONLY) ---
 @app.route("/api/orders", methods=["GET", "POST"])
@@ -1346,18 +1783,54 @@ def handle_orders():
         customer_id = user["uid"] if user else None
         customer_email = (user.get("email") if user else data.get("customer_email") or "")
 
+        # Geofence check on delivery coordinates
+        delivery_lat = data.get("delivery_latitude") if data.get("delivery_latitude") is not None else data.get("latitude")
+        delivery_lng = data.get("delivery_longitude") if data.get("delivery_longitude") is not None else data.get("longitude")
+        if delivery_lat is not None and delivery_lng is not None and str(delivery_lat).strip() != "" and str(delivery_lng).strip() != "":
+            try:
+                delivery_lat = float(delivery_lat)
+                delivery_lng = float(delivery_lng)
+                allowed, dist, settings = validate_location_range(db, delivery_lat, delivery_lng)
+                if not allowed and settings["range_enabled"]:
+                    return jsonify({
+                        "error": f"Delivery Out of Range: Your delivery address is {dist:.1f} km away from our hub, exceeding our maximum delivery radius of {settings['max_radius_km']:.1f} km ({settings['hub_name']}). We cannot accept Cash on Delivery orders for this location.",
+                        "distance_km": round(dist, 2),
+                        "max_radius_km": settings["max_radius_km"],
+                        "hub_name": settings["hub_name"],
+                        "out_of_range": True
+                    }), 400
+            except (ValueError, TypeError):
+                delivery_lat = None
+                delivery_lng = None
+        else:
+            delivery_lat = None
+            delivery_lng = None
+
+        subtotal_amount = round(total_amount, 2)
+        coupon_code = (data.get("coupon_code") or "").strip().upper()
+        discount_amount = 0.0
+        if coupon_code:
+            valid, disc, c_msg, _ = evaluate_coupon(db, coupon_code, subtotal_amount)
+            if not valid:
+                return jsonify({"error": c_msg}), 400
+            discount_amount = disc
+        final_total = round(max(0.0, subtotal_amount - discount_amount), 2)
+
         order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
         
         db.execute("""
             INSERT INTO orders (
                 id, customer_id, customer_name, customer_email, customer_phone,
                 delivery_address, delivery_area, delivery_city, notes,
-                payment_method, payment_status, order_status, total_amount, items_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Pending', ?, ?)
+                payment_method, payment_status, order_status,
+                subtotal_amount, discount_amount, coupon_code, total_amount,
+                items_json, delivery_latitude, delivery_longitude
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Pending', ?, ?, ?, ?, ?, ?, ?)
         """, (
             order_id, customer_id, customer_name, customer_email, customer_phone,
             delivery_address, delivery_area, delivery_city, notes,
-            round(total_amount, 2), json.dumps(verified_items)
+            subtotal_amount, discount_amount, coupon_code or None, final_total,
+            json.dumps(verified_items), delivery_lat, delivery_lng
         ))
         db.commit()
 
@@ -1365,7 +1838,10 @@ def handle_orders():
             "message": "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival.",
             "order_id": order_id,
             "payment_method": "Cash on Delivery (COD)",
-            "total_amount": round(total_amount, 2),
+            "subtotal_amount": subtotal_amount,
+            "discount_amount": discount_amount,
+            "coupon_code": coupon_code or None,
+            "total_amount": final_total,
             "order_status": "Pending",
             "items": verified_items
         }), 201
@@ -1407,10 +1883,17 @@ def customer_orders():
     db = get_db()
     
     phone = request.args.get("phone", "").strip()
-    if user:
-        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
+    order_id_param = request.args.get("order_id", "").strip().upper()
+    if order_id_param:
+        rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (order_id_param,)).fetchall()
     elif phone:
-        rows = db.execute("SELECT * FROM orders WHERE customer_phone = ? ORDER BY created_at DESC", (phone,)).fetchall()
+        # Allow searching by phone or Order ID in the lookup box
+        if phone.upper().startswith(("COD-", "ORD-")):
+            rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (phone.upper(),)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
+    elif user:
+        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
     else:
         return jsonify([])
 
@@ -1432,7 +1915,7 @@ def update_order_status(id):
 
     data = request.get_json() or {}
     new_status = data.get("status")
-    allowed = ["Pending", "Confirmed", "Out for Delivery", "Delivered", "Cancelled"]
+    allowed = ["Pending", "Confirmed", "Packed", "Out for Delivery", "Delivered", "Cancelled"]
     if new_status not in allowed:
         return jsonify({"error": f"Invalid status. Allowed: {allowed}"}), 400
 
@@ -1443,13 +1926,262 @@ def update_order_status(id):
         payment_status = "Cancelled"
 
     db = get_db()
-    db.execute("""
-        UPDATE orders
-        SET order_status = ?, payment_status = ?, updated_at = datetime('now')
-        WHERE id = ?
-    """, (new_status, payment_status, id))
+    if new_status == "Out for Delivery":
+        db.execute("""
+            UPDATE orders
+            SET order_status = ?, payment_status = ?, picked_up_at = coalesce(picked_up_at, datetime('now')), updated_at = datetime('now')
+            WHERE id = ?
+        """, (new_status, payment_status, id))
+    elif new_status == "Delivered":
+        db.execute("""
+            UPDATE orders
+            SET order_status = ?, payment_status = ?, delivered_at = coalesce(delivered_at, datetime('now')), updated_at = datetime('now')
+            WHERE id = ?
+        """, (new_status, payment_status, id))
+    else:
+        db.execute("""
+            UPDATE orders
+            SET order_status = ?, payment_status = ?, updated_at = datetime('now')
+            WHERE id = ?
+        """, (new_status, payment_status, id))
     db.commit()
     return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
+
+# ==================== DELIVERY GEOFENCE & PARTNER ENDPOINTS ====================
+
+@app.route("/api/delivery/settings", methods=["GET", "POST"])
+def delivery_settings_route():
+    db = get_db()
+    if request.method == "POST":
+        user = get_current_user_from_request()
+        if not user or user["role"] != "admin":
+            return jsonify({"error": "Admin access required"}), 403
+        data = request.get_json() or {}
+        hub_name = (data.get("hub_name") or "").strip()
+        hub_lat = data.get("hub_lat")
+        hub_lng = data.get("hub_lng")
+        max_radius_km = data.get("max_radius_km")
+        range_enabled = "true" if data.get("range_enabled", True) else "false"
+
+        for k, v in [
+            ("delivery_hub_name", hub_name),
+            ("delivery_hub_lat", str(hub_lat) if hub_lat is not None else "19.0760"),
+            ("delivery_hub_lng", str(hub_lng) if hub_lng is not None else "72.8777"),
+            ("delivery_max_radius_km", str(max_radius_km) if max_radius_km is not None else "25.0"),
+            ("delivery_range_enabled", range_enabled)
+        ]:
+            if v:
+                db.execute("""
+                    INSERT INTO app_settings (key, value, updated_at)
+                    VALUES (?, ?, datetime('now'))
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+                """, (k, v))
+        db.commit()
+        return jsonify({
+            "message": "Delivery settings updated successfully",
+            "settings": get_delivery_geofence_settings(db)
+        })
+
+    return jsonify(get_delivery_geofence_settings(db))
+
+@app.route("/api/delivery/check-location", methods=["POST"])
+def check_delivery_location():
+    db = get_db()
+    data = request.get_json() or {}
+    lat = data.get("latitude")
+    lng = data.get("longitude")
+    if lat is None or lng is None or str(lat).strip() == "" or str(lng).strip() == "":
+        return jsonify({"allowed": True, "message": "No coordinates provided", "distance_km": 0.0})
+
+    allowed, dist, settings = validate_location_range(db, lat, lng)
+    return jsonify({
+        "allowed": allowed,
+        "distance_km": round(dist, 2),
+        "max_radius_km": settings["max_radius_km"],
+        "hub_name": settings["hub_name"],
+        "range_enabled": settings["range_enabled"],
+        "message": (
+            f"Within serviceable range ({dist:.1f} km from {settings['hub_name']})"
+            if allowed else
+            f"Location is outside delivery range ({dist:.1f} km away, max allowed is {settings['max_radius_km']:.1f} km from {settings['hub_name']})"
+        )
+    })
+
+@app.route("/api/delivery-partner/login", methods=["POST"])
+def delivery_partner_login():
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    rider_id = data.get("rider_id")
+
+    db = get_db()
+    if rider_id:
+        row = db.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+    elif email:
+        row = db.execute("SELECT * FROM users WHERE lower(email) = ?", (email,)).fetchone()
+    else:
+        return jsonify({"error": "Email or Rider ID required"}), 400
+
+    if not row:
+        rider_id = "rider-" + str(uuid.uuid4())[:8]
+        name = data.get("name") or "Delivery Partner"
+        phone = data.get("phone") or "+91 98000 00000"
+        db.execute("""
+            INSERT INTO users (id, email, full_name, phone, role, city, area)
+            VALUES (?, ?, ?, ?, 'delivery_partner', 'Mumbai', 'Central')
+        """, (rider_id, email or f"{rider_id}@maxmarket.local", name, phone))
+        db.commit()
+        row = db.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+
+    token = f"DELIVERY_TOKEN_{row['id']}"
+    return jsonify({
+        "message": "Delivery partner signed in",
+        "token": token,
+        "partner": dict(row)
+    })
+
+@app.route("/api/delivery-partner/orders", methods=["GET"])
+def delivery_partner_orders():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    db = get_db()
+    available_rows = db.execute("""
+        SELECT * FROM orders
+        WHERE (delivery_partner_id IS NULL OR delivery_partner_id = '')
+          AND order_status IN ('Pending', 'Confirmed', 'Packed', 'Ready for Pickup')
+        ORDER BY created_at DESC
+    """).fetchall()
+
+    my_rows = db.execute("""
+        SELECT * FROM orders
+        WHERE delivery_partner_id = ?
+        ORDER BY
+          CASE order_status
+            WHEN 'Out for Delivery' THEN 1
+            WHEN 'Assigned' THEN 2
+            ELSE 3
+          END,
+          updated_at DESC
+    """, (user["uid"],)).fetchall()
+
+    def parse_order(r):
+        d = dict(r)
+        try:
+            d["items"] = json.loads(d.get("items_json") or "[]")
+        except Exception:
+            d["items"] = []
+        return d
+
+    available_orders = [parse_order(r) for r in available_rows]
+    my_orders = [parse_order(r) for r in my_rows]
+
+    delivered_count = sum(1 for o in my_orders if o["order_status"] == "Delivered")
+    cash_collected = sum(float(o["total_amount"] or 0) for o in my_orders if o["order_status"] == "Delivered")
+    active_count = sum(1 for o in my_orders if o["order_status"] not in ["Delivered", "Cancelled"])
+
+    return jsonify({
+        "available_orders": available_orders,
+        "my_orders": my_orders,
+        "stats": {
+            "delivered_count": delivered_count,
+            "cash_collected": round(cash_collected, 2),
+            "active_count": active_count
+        }
+    })
+
+@app.route("/api/delivery-partner/accept", methods=["POST"])
+def delivery_partner_accept():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    order_id = data.get("order_id")
+    if not order_id:
+        return jsonify({"error": "order_id is required"}), 400
+
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute("""
+        UPDATE orders
+        SET delivery_partner_id = ?,
+            delivery_partner_name = ?,
+            delivery_partner_phone = ?,
+            order_status = 'Assigned',
+            accepted_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ? AND (delivery_partner_id IS NULL OR delivery_partner_id = '')
+    """, (
+        user["uid"],
+        user.get("full_name") or user.get("name") or "Delivery Partner",
+        user.get("phone") or "",
+        order_id
+    ))
+    db.commit()
+
+    if cursor.rowcount == 0:
+        existing = db.execute("SELECT id, delivery_partner_name, order_status FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if existing and existing["delivery_partner_name"]:
+            return jsonify({
+                "error": f"This delivery was already accepted by {existing['delivery_partner_name']}!",
+                "already_taken": True
+            }), 409
+        return jsonify({"error": "Order not found or no longer available for delivery."}), 404
+
+    return jsonify({
+        "message": f"Order {order_id} assigned to you successfully! Please proceed to pick up the items.",
+        "order_id": order_id,
+        "status": "Assigned"
+    })
+
+@app.route("/api/delivery-partner/status", methods=["POST"])
+def delivery_partner_update_status():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    order_id = data.get("order_id")
+    new_status = data.get("status")
+
+    if not order_id or not new_status:
+        return jsonify({"error": "order_id and status are required"}), 400
+
+    db = get_db()
+    row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return jsonify({"error": "Order not found"}), 404
+
+    if row["delivery_partner_id"] != user["uid"] and user["role"] != "admin":
+        return jsonify({"error": "You are not assigned to this delivery."}), 403
+
+    if new_status == "Delivered":
+        db.execute("""
+            UPDATE orders
+            SET order_status = 'Delivered',
+                payment_status = 'Paid (Cash on Delivery collected)',
+                delivered_at = datetime('now'),
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (order_id,))
+    elif new_status == "Out for Delivery":
+        db.execute("""
+            UPDATE orders
+            SET order_status = 'Out for Delivery',
+                picked_up_at = datetime('now'),
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (order_id,))
+    else:
+        db.execute("UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?", (new_status, order_id))
+
+    db.commit()
+    return jsonify({
+        "message": f"Order {order_id} marked as {new_status}.",
+        "order_id": order_id,
+        "status": new_status
+    })
 
 # --- File Uploads ---
 @app.route("/api/upload", methods=["POST"])
@@ -1690,6 +2422,16 @@ def serve_index():
 @app.route("/admin.html")
 def serve_admin():
     return send_from_directory(FRONTEND_DIR, "admin.html")
+
+@app.route("/delivery")
+@app.route("/delivery.html")
+def serve_delivery():
+    return send_from_directory(FRONTEND_DIR, "delivery.html")
+
+@app.route("/profile")
+@app.route("/profile.html")
+def serve_profile():
+    return send_from_directory(FRONTEND_DIR, "profile.html")
 
 @app.route("/<path:path>")
 def serve_static_files(path):
