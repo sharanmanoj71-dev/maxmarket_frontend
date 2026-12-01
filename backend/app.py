@@ -193,6 +193,10 @@ def init_db():
     for col_sql in [
         "ALTER TABLE vendor_requests ADD COLUMN owner_user_id TEXT",
         "ALTER TABLE users ADD COLUMN address TEXT",
+        "ALTER TABLE users ADD COLUMN vehicle_type TEXT",
+        "ALTER TABLE users ADD COLUMN vehicle_number TEXT",
+        "ALTER TABLE users ADD COLUMN license_number TEXT",
+        "ALTER TABLE users ADD COLUMN emergency_contact TEXT",
         "ALTER TABLE orders ADD COLUMN delivery_partner_id TEXT",
         "ALTER TABLE orders ADD COLUMN delivery_partner_name TEXT",
         "ALTER TABLE orders ADD COLUMN delivery_partner_phone TEXT",
@@ -209,6 +213,29 @@ def init_db():
             cursor.execute(col_sql)
         except Exception:
             pass
+
+    # Delivery Partner Access Requests Table (Requires Admin Approval before joining)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS delivery_partner_requests (
+            id TEXT PRIMARY KEY,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            vehicle_type TEXT NOT NULL,
+            vehicle_number TEXT NOT NULL,
+            license_number TEXT NOT NULL,
+            emergency_contact TEXT NOT NULL,
+            address TEXT NOT NULL,
+            area TEXT NOT NULL,
+            city TEXT NOT NULL DEFAULT 'Moodbidri, Mangaluru',
+            availability TEXT DEFAULT 'Full Time (9 AM - 9 PM)',
+            notes TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            admin_notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
 
     # App Settings Table (Geofence & AI Config)
     cursor.execute("""
@@ -247,25 +274,73 @@ def init_db():
         )
     """)
 
-    # Seed Default Delivery Geofence Settings (Mumbai Hub, 25km radius)
+    # One-time localization update for existing DBs from legacy Mumbai seed to Moodbidri, Mangaluru
+    migrated = cursor.execute("SELECT value FROM app_settings WHERE key = 'region_moodbidri_v1'").fetchone()
+    if not migrated:
+        cursor.executemany("""
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, datetime('now'))
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+        """, [
+            ("delivery_hub_name", "MAXMARKET Central Hub (Moodbidri, Mangaluru)"),
+            ("delivery_hub_lat", "13.0692"),
+            ("delivery_hub_lng", "74.9960"),
+            ("delivery_max_radius_km", "25.0"),
+            ("delivery_range_enabled", "true"),
+            ("region_moodbidri_v1", "done")
+        ])
+
+    # Seed Default Delivery Geofence Settings (Moodbidri, Mangaluru Hub, 25km radius covering Moodbidri & Mangaluru)
     default_delivery_settings = [
-        ("delivery_hub_name", "MAXMARKET Central Hub (Mumbai)"),
-        ("delivery_hub_lat", "19.0760"),
-        ("delivery_hub_lng", "72.8777"),
+        ("delivery_hub_name", "MAXMARKET Central Hub (Moodbidri, Mangaluru)"),
+        ("delivery_hub_lat", "13.0692"),
+        ("delivery_hub_lng", "74.9960"),
         ("delivery_max_radius_km", "25.0"),
         ("delivery_range_enabled", "true")
     ]
     cursor.executemany("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", default_delivery_settings)
 
-    # Seed Demo Delivery Partners
+    # Seed Admin-Approved Demo Delivery Partners (Moodbidri / Mangaluru)
     seed_delivery_partners = [
-        ("rider-arjun-1", "arjun.rider@maxmarket.local", "Arjun Verma (Mumbai Rider)", "+91 98200 88771", "delivery_partner", "Dadar", "Mumbai", 19.0178, 72.8478),
-        ("rider-sanjay-2", "sanjay.rider@maxmarket.local", "Sanjay Patil (Suburbs Rider)", "+91 98200 88772", "delivery_partner", "Bandra", "Mumbai", 19.0596, 72.8295)
+        ("rider-arjun-1", "arjun.rider@maxmarket.local", "Arjun Shetty (Moodbidri Town)", "+91 98450 88771", "delivery_partner", "Swaraj Maidan, Moodbidri", "Moodbidri, Mangaluru", 13.0692, 74.9960, "Scooter / Two-Wheeler", "KA-19-HG-3104", "KA19 20200014821", "Suresh Shetty (+91 98450 88700)"),
+        ("rider-sanjay-2", "sanjay.rider@maxmarket.local", "Sanjay Poojary (Vidyagiri & Mangaluru)", "+91 98450 88772", "delivery_partner", "Vidyagiri, Moodbidri", "Moodbidri, Mangaluru", 13.0580, 74.9850, "Motorcycle", "KA-19-EM-7720", "KA19 20190088192", "Kavitha Poojary (+91 98450 88702)")
     ]
     cursor.executemany("""
-        INSERT OR IGNORE INTO users (id, email, full_name, phone, role, area, city, latitude, longitude)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (id, email, full_name, phone, role, area, city, latitude, longitude, vehicle_type, vehicle_number, license_number, emergency_contact)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            full_name = excluded.full_name,
+            phone = excluded.phone,
+            area = excluded.area,
+            city = excluded.city,
+            latitude = excluded.latitude,
+            longitude = excluded.longitude,
+            vehicle_type = excluded.vehicle_type,
+            vehicle_number = excluded.vehicle_number,
+            license_number = excluded.license_number,
+            emergency_contact = excluded.emergency_contact
     """, seed_delivery_partners)
+
+    # Seed Approved & Pending Delivery Partner Requests for Admin Dashboard
+    cursor.executemany("""
+        INSERT OR IGNORE INTO delivery_partner_requests (
+            id, full_name, email, phone, vehicle_type, vehicle_number, license_number,
+            emergency_contact, address, area, city, availability, notes, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, [
+        ("req-rider-arjun-1", "Arjun Shetty (Moodbidri Town)", "arjun.rider@maxmarket.local", "+91 98450 88771",
+         "Scooter / Two-Wheeler", "KA-19-HG-3104", "KA19 20200014821", "Suresh Shetty (+91 98450 88700)",
+         "Door 4-12, Swaraj Maidan Road, Moodbidri", "Swaraj Maidan, Moodbidri", "Moodbidri, Mangaluru",
+         "Full Time (9 AM - 9 PM)", "3 years hyperlocal delivery experience across Moodbidri & Alangar.", "approved"),
+        ("req-rider-sanjay-2", "Sanjay Poojary (Vidyagiri & Mangaluru)", "sanjay.rider@maxmarket.local", "+91 98450 88772",
+         "Motorcycle", "KA-19-EM-7720", "KA19 20190088192", "Kavitha Poojary (+91 98450 88702)",
+         "Near Alva's College Cross, Vidyagiri", "Vidyagiri, Moodbidri", "Moodbidri, Mangaluru",
+         "Full Time (9 AM - 9 PM)", "Covers Vidyagiri, Belvai, Ganjimutt, and Mangaluru highway corridor.", "approved"),
+        ("req-rider-kiran-1", "Kiran Gowda", "kiran.rider@example.com", "+91 99001 22334",
+         "Scooter / Two-Wheeler", "KA-19-JK-4821", "KA19 20220045912", "Ramesh Gowda (+91 99001 22330)",
+         "2nd Cross, Near Thousand Pillar Basadi, Pranthya, Moodbidri", "Moodbidri Town", "Moodbidri, Mangaluru",
+         "Evening Shift (2 PM - 9 PM)", "Familiar with all Moodbidri wards, Vidyagiri hostels, and Alangar routes.", "pending")
+    ])
 
     # Seed Default Promo Coupons
     seed_coupons = [
@@ -290,20 +365,30 @@ def init_db():
     ]
     cursor.executemany("INSERT OR IGNORE INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)", seed_categories)
 
-    # Seed Vendors (Insert or ignore)
+    # Seed Vendors in Moodbidri & Mangaluru (Insert or ignore)
     seed_vendors = [
-        ("ven-green-basket", "vendor-user-1", "Green Basket Organics", "Ramesh Patel", "+91 98765 43210", "greenbasket@maxmarket.local", "Shop 4, Market Road, Near Clock Tower", "Mumbai", "Fresh organic produce directly sourced from local farms and certified growers.", "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-city-bakes", "vendor-user-2", "City Fresh Bakery & Dairy", "Anita Desai", "+91 98220 12345", "citybakes@maxmarket.local", "12 Heritage Lane, Opp. Central Park", "Mumbai", "Daily baked sourdough, tea cakes, pure ghee, and fresh morning milk.", "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-apex-tech", "vendor-user-3", "Apex Tech & Audio", "Vikram Singh", "+91 97110 88990", "apextech@maxmarket.local", "Building 2, Electronic Street, Station Road", "Mumbai", "Your trusted local electronics store with genuine accessories and gadget care.", "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-shree-krishna", "vendor-user-4", "Shree Krishna Sweets & Farsan", "Manish Joshi", "+91 98333 44556", "krishnasweets@maxmarket.local", "Shop 2, Matunga Circle, Matunga East", "Mumbai", "Legendary Mumbai farsan, pure ghee sweets, and festival savouries.", "https://images.unsplash.com/photo-1599785209707-a456fc1337bb?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-malabar-spice", "vendor-user-5", "Malabar Spice & Herb Co.", "George Varghese", "+91 98444 55667", "malabarspice@maxmarket.local", "Old Custom House Road, Fort", "Mumbai", "Directly traded single-origin spices, Tellicherry peppers, and natural spice mixes.", "https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-bandra-pottery", "vendor-user-6", "Bandra Artisan Potteries", "Siddharth Roy", "+91 98555 66778", "bandrapottery@maxmarket.local", "Chimbai Road, Bandra West", "Mumbai", "Wheel-thrown stoneware ceramics, planters, and functional table decor.", "https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-khadi-loom", "vendor-user-7", "Khadi & Handloom Weavers", "Pooja Trivedi", "+91 98666 77889", "khadiloom@maxmarket.local", "Colaba Causeway, Apollo Bandar", "Mumbai", "Handspun breathable khadi textiles, organic cotton apparel, and handcrafted journals.", "https://images.unsplash.com/photo-1607083206869-4c7672e72a8a?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-vedic-glow", "vendor-user-8", "Vedic Glow Naturals", "Dr. Shalini Kulkarni", "+91 98777 88990", "vedicglow@maxmarket.local", "Juhu Tara Road, Juhu", "Mumbai", "Ayurvedic plant-based skin remedies, botanical soaps, and cold-pressed elixirs.", "https://images.unsplash.com/photo-1608248597359-bb5b2f21618a?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-urban-greens", "vendor-user-9", "Urban Greens Nursery", "Suresh Nair", "+91 98888 99001", "urbangreens@maxmarket.local", "Sion-Trombay Road, Chembur", "Mumbai", "Air-purifying houseplants, organic potting blends, and natural pet essentials.", "https://images.unsplash.com/photo-1485955900006-10f4d324d411?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-zaveri-audio", "vendor-user-10", "Zaveri Sound & Gear", "Kunal Shah", "+91 98999 00112", "zaverisound@maxmarket.local", "Shop 9, Grant Road East", "Mumbai", "Vintage audio gear, monitors, retro speakers, and studio instruments.", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=400&q=80", "active")
+        ("ven-green-basket", "vendor-user-1", "Green Basket Organics", "Ramesh Shetty", "+91 98450 43210", "greenbasket@maxmarket.local", "Shop 4, Swaraj Maidan Road, Moodbidri", "Moodbidri, Mangaluru", "Fresh organic farm produce directly sourced from Moodbidri & Belvai local growers.", "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-city-bakes", "vendor-user-2", "City Fresh Bakery & Dairy", "Anita D'Souza", "+91 98451 12345", "citybakes@maxmarket.local", "12 Vidyagiri Cross, Near Alva's Campus, Moodbidri", "Moodbidri, Mangaluru", "Daily baked sourdough, tea cakes, pure ghee, and fresh morning milk in Moodbidri.", "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-apex-tech", "vendor-user-3", "Apex Tech & Audio", "Vikram Kamath", "+91 97410 88990", "apextech@maxmarket.local", "Building 2, Market Road, Near Bus Stand, Moodbidri", "Moodbidri, Mangaluru", "Your trusted Moodbidri electronics store with genuine accessories and audio gear.", "https://images.unsplash.com/photo-1550009158-9ebf69173e03?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-shree-krishna", "vendor-user-4", "Shree Krishna Sweets & Farsan", "Manish Bhat", "+91 98453 44556", "krishnasweets@maxmarket.local", "Shop 2, Alangar Junction, Moodbidri", "Moodbidri, Mangaluru", "Traditional Dakshina Kannada sweets, pure ghee treats, and crispy savouries.", "https://images.unsplash.com/photo-1599785209707-a456fc1337bb?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-malabar-spice", "vendor-user-5", "Karavali Spice & Herb Co.", "George Varghese", "+91 98444 55667", "malabarspice@maxmarket.local", "Old Temple Road, Car Street, Moodbidri", "Moodbidri, Mangaluru", "Directly traded Western Ghats spices, black pepper, and fresh coastal masala blends.", "https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-bandra-pottery", "vendor-user-6", "Moodbidri Artisan Potteries", "Siddharth Hegde", "+91 98455 66778", "bandrapottery@maxmarket.local", "Pranthya Road, Near Thousand Pillar Basadi, Moodbidri", "Moodbidri, Mangaluru", "Wheel-thrown stoneware ceramics, clay planters, and handcrafted table decor.", "https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-khadi-loom", "vendor-user-7", "Tulunadu Khadi & Handloom", "Pooja Alva", "+91 98456 77889", "khadiloom@maxmarket.local", "Jain Temple Bazaar & Hampankatta, Mangaluru", "Moodbidri, Mangaluru", "Handspun breathable khadi textiles, organic cotton apparel, and cotton rag journals.", "https://images.unsplash.com/photo-1607083206869-4c7672e72a8a?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-vedic-glow", "vendor-user-8", "Vedic Glow Naturals", "Dr. Shalini Rao", "+91 98457 88990", "vedicglow@maxmarket.local", "Ganjimutt Main Road, Moodbidri–Mangaluru Highway", "Moodbidri, Mangaluru", "Ayurvedic plant-based skin remedies, botanical soaps, and cold-pressed elixirs.", "https://images.unsplash.com/photo-1608248597359-bb5b2f21618a?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-urban-greens", "vendor-user-9", "Urban Greens Nursery", "Suresh Acharya", "+91 98458 99001", "urbangreens@maxmarket.local", "Karkala Bypass Road, Alangar, Moodbidri", "Moodbidri, Mangaluru", "Air-purifying houseplants, organic potting blends, and natural pet essentials.", "https://images.unsplash.com/photo-1485955900006-10f4d324d411?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-zaveri-audio", "vendor-user-10", "Mangaluru Sound & Gear", "Kunal Shenoy", "+91 98459 00112", "zaverisound@maxmarket.local", "Shop 9, MG Road, Ballalbagh, Mangaluru", "Mangaluru", "Studio monitors, retro wireless speakers, and audio gear serving Moodbidri & Mangaluru.", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=400&q=80", "active")
     ]
-    cursor.executemany("INSERT OR IGNORE INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_vendors)
+    cursor.executemany("""
+        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            owner_name = excluded.owner_name,
+            phone = excluded.phone,
+            address = excluded.address,
+            city = excluded.city,
+            description = excluded.description
+    """, seed_vendors)
 
     # Seed Products across all 8 Categories (Insert or ignore)
     seed_products = [
@@ -360,33 +445,36 @@ def init_db():
     ]
     cursor.executemany("INSERT OR IGNORE INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_products)
 
-    # Seed Sample Vendor Request
+    # Seed Sample Vendor Request (Moodbidri, Mangaluru)
     cursor.execute("""
-        INSERT OR IGNORE INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
+        INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            address = excluded.address,
+            city = excluded.city
     """, (
         "req-heritage-spice",
-        "Heritage Spice & Tea House",
-        "Ramesh Sharma",
+        "Moodbidri Spice & Tea House",
+        "Ramesh Bhat",
         "ramesh.spices@example.com",
         "+91 99887 76655",
-        "Shop 18, Spice Guild Bazaar",
-        "Mumbai",
-        "We sell traditional hand-pounded spices, whole masala blends, and authentic single-origin Assam and Darjeeling teas.",
+        "Shop 18, Jain Temple Bazaar, Moodbidri",
+        "Moodbidri, Mangaluru",
+        "We sell traditional hand-pounded coastal spices, whole masala blends, and fresh estates tea in Moodbidri.",
         "pending"
     ))
 
-    # Seed Sample COD Orders for chatbot order tracking
+    # Seed Sample COD Orders for Moodbidri & Mangaluru
     sample_orders = [
         (
             "COD-20261124-7891",
             "cust-pooja-1",
-            "Pooja Trivedi",
+            "Pooja Alva",
             "pooja.t@example.com",
             "9876543210",
-            "Flat 102, Silver Arch, 14th Road, Bandra West",
-            "Bandra West",
-            "Mumbai",
+            "Flat 102, Nishmitha Residency, Vidyagiri",
+            "Vidyagiri, Moodbidri",
+            "Moodbidri, Mangaluru",
             "Call before ringing bell. Keep exact cash ready.",
             "Cash on Delivery (COD)",
             "Pending (COD on arrival)",
@@ -394,18 +482,18 @@ def init_db():
             1270.0,
             json.dumps([
                 {"product_id": "prod-b1", "name": "Cold-Pressed Kumkumadi Facial Glow Oil (30ml)", "price": 590.0, "quantity": 1, "unit": "bottle", "vendor_name": "Vedic Glow Naturals"},
-                {"product_id": "prod-h2", "name": "Ceramic Pour-Over Coffee Dripper Set", "price": 680.0, "quantity": 1, "unit": "set", "vendor_name": "Bandra Artisan Potteries"}
+                {"product_id": "prod-h2", "name": "Ceramic Pour-Over Coffee Dripper Set", "price": 680.0, "quantity": 1, "unit": "set", "vendor_name": "Moodbidri Artisan Potteries"}
             ])
         ),
         (
             "COD-20261124-3412",
             "cust-rohan-2",
-            "Rohan Kapoor",
+            "Rohan Hegde",
             "rohan.k@example.com",
             "9820011223",
-            "B-304, Palm Beach Heights, Cadell Road",
-            "Dadar West",
-            "Mumbai",
+            "B-304, Swaraj Enclave, Jain Temple Road",
+            "Moodbidri Town",
+            "Moodbidri, Mangaluru",
             "Deliver after 5 PM please. Cash ready.",
             "Cash on Delivery (COD)",
             "Pending (COD on arrival)",
@@ -417,14 +505,14 @@ def init_db():
             ])
         ),
         (
-            "ORD-MUM-8491",
+            "ORD-MNG-8491",
             "cust-vikram-3",
-            "Vikram Malhotra",
+            "Vikram Kamath",
             "vikram.m@example.com",
             "9988776655",
-            "14/B Heritage Villa, Apollo Bunder, Colaba",
-            "Colaba",
-            "Mumbai",
+            "14/B Coconut Grove Villa, Alangar",
+            "Alangar, Moodbidri",
+            "Moodbidri, Mangaluru",
             "Gate security will direct you. Cash payment upon receipt.",
             "Cash on Delivery (COD)",
             "Pending (COD on arrival)",
@@ -436,14 +524,14 @@ def init_db():
             ])
         ),
         (
-            "ORD-MUM-2034",
+            "ORD-MNG-2034",
             "cust-sneha-4",
-            "Sneha Nair",
+            "Sneha Acharya",
             "sneha.nair@example.com",
             "9819009988",
-            "802 Sea View, Marine Drive, Churchgate",
-            "Churchgate",
-            "Mumbai",
+            "802 Kadri Hills View, Bejai–Kadri Road",
+            "Kadri, Mangaluru",
+            "Mangaluru",
             "Delivered successfully. Customer paid ₹770 cash.",
             "Cash on Delivery (COD)",
             "Paid (Cash on Delivery collected)",
@@ -456,59 +544,72 @@ def init_db():
         )
     ]
     cursor.executemany("""
-        INSERT OR IGNORE INTO orders (id, customer_id, customer_name, customer_email, customer_phone, delivery_address, delivery_area, delivery_city, notes, payment_method, payment_status, order_status, total_amount, items_json)
+        INSERT INTO orders (id, customer_id, customer_name, customer_email, customer_phone, delivery_address, delivery_area, delivery_city, notes, payment_method, payment_status, order_status, total_amount, items_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            delivery_address = excluded.delivery_address,
+            delivery_area = excluded.delivery_area,
+            delivery_city = excluded.delivery_city
     """, sample_orders)
 
-    # Seed an unclaimed ready-for-pickup order for Delivery Partner pool
+    # Seed an unclaimed ready-for-pickup order for Moodbidri Delivery Partner pool
     cursor.execute("""
-        INSERT OR IGNORE INTO orders (
+        INSERT INTO orders (
             id, customer_id, customer_name, customer_email, customer_phone,
             delivery_address, delivery_area, delivery_city, notes,
             payment_method, payment_status, order_status,
             subtotal_amount, discount_amount, coupon_code, total_amount,
             delivery_latitude, delivery_longitude, items_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Confirmed', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            delivery_address = excluded.delivery_address,
+            delivery_area = excluded.delivery_area,
+            delivery_city = excluded.delivery_city,
+            delivery_latitude = excluded.delivery_latitude,
+            delivery_longitude = excluded.delivery_longitude
     """, (
         "COD-20261201-5510",
         "cust-ananya-5",
-        "Ananya Deshmukh",
+        "Ananya Pai",
         "ananya.d@example.com",
         "+91 98211 33445",
-        "401 Breeze Apartments, Pali Hill",
-        "Bandra West",
-        "Mumbai",
+        "401 Palms Residency, Belvai Main Road",
+        "Belvai, Moodbidri",
+        "Moodbidri, Mangaluru",
         "Ring bell twice. Keep change for ₹1000 note.",
         740.0,
         50.0,
         "LOCAL50",
         690.0,
-        19.0605,
-        72.8280,
+        13.1050,
+        75.0120,
         json.dumps([
             {"product_id": "prod-1", "name": "Organic Alphonso Mangoes (1 Dozen)", "price": 650.0, "quantity": 1, "unit": "box", "vendor_name": "Green Basket Organics"},
             {"product_id": "prod-2", "name": "Fresh Farm Spinach & Methi Bundle", "price": 45.0, "quantity": 2, "unit": "bundle", "vendor_name": "Green Basket Organics"}
         ])
     ))
 
-    # Seed Product Reviews & Ratings
+    # Seed Product Reviews & Ratings (Moodbidri & Mangaluru shoppers)
     seed_reviews = [
-        ("rev-1", "prod-1", "cust-pooja-1", "Pooja Trivedi", 5, "Super sweet authentic Devgad Alphonso mangoes! Arrived fresh via Cash on Delivery."),
-        ("rev-2", "prod-1", "cust-sneha-4", "Sneha Nair", 5, "Aromatic and naturally ripened. Best mangoes in Bandra this season."),
-        ("rev-3", "prod-4", "cust-rohan-2", "Rohan Kapoor", 5, "Crispy crust and soft tangy crumb inside. Warm straight from City Fresh Bakery!"),
-        ("rev-4", "prod-5", "cust-ananya-5", "Ananya Deshmukh", 4, "Very soft malai paneer, great for paneer butter masala."),
-        ("rev-5", "prod-7", "cust-vikram-3", "Vikram Malhotra", 5, "Surprising bass clarity and ANC works smoothly on Mumbai local commute."),
-        ("rev-6", "prod-f1", "cust-pooja-1", "Pooja Trivedi", 5, "Rich kaju katli without excess sugar. Pure desi ghee taste."),
-        ("rev-7", "prod-d1", "cust-rohan-2", "Rohan Kapoor", 5, "Delivered chilled in a glass bottle early morning. Rich creamy top."),
-        ("rev-8", "prod-h1", "cust-ananya-5", "Ananya Deshmukh", 4, "Lovely handcrafted terracotta finish, looks gorgeous on my balcony."),
-        ("rev-9", "prod-b1", "cust-pooja-1", "Pooja Trivedi", 5, "Just two drops give an overnight glow. Authentic saffron scent."),
-        ("rev-10", "prod-e2", "cust-vikram-3", "Vikram Malhotra", 5, "Beautiful walnut wood look and rich warm audio fill my living room."),
-        ("rev-11", "prod-fa1", "cust-rohan-2", "Rohan Kapoor", 5, "Very breathable pure khadi cotton, ideal for Mumbai weather."),
-        ("rev-12", "prod-6", "cust-sneha-4", "Sneha Nair", 5, "Fudgy Belgian dark chocolate, not overly sweet. Ordered twice already!")
+        ("rev-1", "prod-1", "cust-pooja-1", "Pooja Alva", 5, "Super sweet authentic Alphonso mangoes! Arrived fresh in Vidyagiri via COD."),
+        ("rev-2", "prod-1", "cust-sneha-4", "Sneha Acharya", 5, "Aromatic and naturally ripened. Best mangoes in Moodbidri this season."),
+        ("rev-3", "prod-4", "cust-rohan-2", "Rohan Hegde", 5, "Crispy crust and soft tangy crumb inside. Warm straight from City Fresh Bakery!"),
+        ("rev-4", "prod-5", "cust-ananya-5", "Ananya Pai", 4, "Very soft malai paneer, great for paneer butter masala."),
+        ("rev-5", "prod-7", "cust-vikram-3", "Vikram Kamath", 5, "Surprising bass clarity and ANC works smoothly on Moodbidri–Mangaluru bus commute."),
+        ("rev-6", "prod-f1", "cust-pooja-1", "Pooja Alva", 5, "Rich kaju katli without excess sugar. Pure desi ghee taste."),
+        ("rev-7", "prod-d1", "cust-rohan-2", "Rohan Hegde", 5, "Delivered chilled in a glass bottle early morning in Alangar. Rich creamy top."),
+        ("rev-8", "prod-h1", "cust-ananya-5", "Ananya Pai", 4, "Lovely handcrafted Moodbidri terracotta finish, looks gorgeous on my balcony."),
+        ("rev-9", "prod-b1", "cust-pooja-1", "Pooja Alva", 5, "Just two drops give an overnight glow. Authentic saffron scent."),
+        ("rev-10", "prod-e2", "cust-vikram-3", "Vikram Kamath", 5, "Beautiful walnut wood look and rich warm audio fill my living room."),
+        ("rev-11", "prod-fa1", "cust-rohan-2", "Rohan Hegde", 5, "Very breathable pure khadi cotton, ideal for coastal Mangaluru weather."),
+        ("rev-12", "prod-6", "cust-sneha-4", "Sneha Acharya", 5, "Fudgy Belgian dark chocolate, not overly sweet. Ordered twice already!")
     ]
     cursor.executemany("""
-        INSERT OR IGNORE INTO product_reviews (id, product_id, user_id, user_name, rating, comment)
+        INSERT INTO product_reviews (id, product_id, user_id, user_name, rating, comment)
         VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            user_name = excluded.user_name,
+            comment = excluded.comment
     """, seed_reviews)
 
     conn.commit()
@@ -716,9 +817,9 @@ def get_delivery_geofence_settings(db):
     rows = db.execute("SELECT key, value FROM app_settings WHERE key LIKE 'delivery_%'").fetchall()
     settings = {r["key"]: r["value"] for r in rows}
     return {
-        "hub_name": settings.get("delivery_hub_name", "MAXMARKET Central Hub (Mumbai)"),
-        "hub_lat": float(settings.get("delivery_hub_lat", 19.0760)),
-        "hub_lng": float(settings.get("delivery_hub_lng", 72.8777)),
+        "hub_name": settings.get("delivery_hub_name", "MAXMARKET Central Hub (Moodbidri, Mangaluru)"),
+        "hub_lat": float(settings.get("delivery_hub_lat", 13.0692)),
+        "hub_lng": float(settings.get("delivery_hub_lng", 74.9960)),
         "max_radius_km": float(settings.get("delivery_max_radius_km", 25.0)),
         "range_enabled": settings.get("delivery_range_enabled", "true").lower() in ("true", "1", "yes")
     }
@@ -1965,8 +2066,8 @@ def delivery_settings_route():
 
         for k, v in [
             ("delivery_hub_name", hub_name),
-            ("delivery_hub_lat", str(hub_lat) if hub_lat is not None else "19.0760"),
-            ("delivery_hub_lng", str(hub_lng) if hub_lng is not None else "72.8777"),
+            ("delivery_hub_lat", str(hub_lat) if hub_lat is not None else "13.0692"),
+            ("delivery_hub_lng", str(hub_lng) if hub_lng is not None else "74.9960"),
             ("delivery_max_radius_km", str(max_radius_km) if max_radius_km is not None else "25.0"),
             ("delivery_range_enabled", range_enabled)
         ]:
@@ -2007,30 +2108,255 @@ def check_delivery_location():
         )
     })
 
+# --- Delivery Partner Access Request & Admin Approval Workflow ---
+
+@app.route("/api/delivery-partner/request", methods=["POST"])
+def submit_delivery_partner_request():
+    data = request.get_json() or {}
+    full_name = (data.get("full_name") or data.get("name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    phone = (data.get("phone") or "").strip()
+    vehicle_type = (data.get("vehicle_type") or "").strip()
+    vehicle_number = (data.get("vehicle_number") or "").strip().upper()
+    license_number = (data.get("license_number") or "").strip().upper()
+    emergency_contact = (data.get("emergency_contact") or "").strip()
+    address = (data.get("address") or "").strip()
+    area = (data.get("area") or "").strip()
+    city = (data.get("city") or "Moodbidri, Mangaluru").strip()
+    availability = (data.get("availability") or "Full Time (9 AM - 9 PM)").strip()
+    notes = (data.get("notes") or "").strip()
+
+    missing = []
+    for label, val in [
+        ("Full Name", full_name),
+        ("Email", email),
+        ("Phone Number", phone),
+        ("Vehicle Type", vehicle_type),
+        ("Vehicle Registration Number", vehicle_number),
+        ("Driving License / ID Number", license_number),
+        ("Emergency Contact Name & Phone", emergency_contact),
+        ("Home Street Address", address),
+        ("Service Area in Moodbidri / Mangaluru", area)
+    ]:
+        if not val:
+            missing.append(label)
+
+    if missing:
+        return jsonify({
+            "error": f"Please complete all required rider details: {', '.join(missing)}"
+        }), 400
+
+    db = get_db()
+    existing_approved = db.execute(
+        "SELECT id, full_name FROM users WHERE lower(email) = ? AND role = 'delivery_partner'",
+        (email,)
+    ).fetchone()
+    if existing_approved:
+        return jsonify({
+            "error": f"{existing_approved['full_name']} is already an approved Delivery Partner! Please switch to 'Approved Rider Sign In'.",
+            "status": "approved"
+        }), 409
+
+    existing_pending = db.execute(
+        "SELECT id, status FROM delivery_partner_requests WHERE lower(email) = ? AND status = 'pending'",
+        (email,)
+    ).fetchone()
+    if existing_pending:
+        return jsonify({
+            "error": "Your Delivery Partner access request is already submitted and waiting for Administrator approval.",
+            "status": "pending",
+            "request_id": existing_pending["id"]
+        }), 409
+
+    req_id = "req-rider-" + str(uuid.uuid4())[:8]
+    db.execute("""
+        INSERT INTO delivery_partner_requests (
+            id, full_name, email, phone, vehicle_type, vehicle_number, license_number,
+            emergency_contact, address, area, city, availability, notes, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+    """, (
+        req_id, full_name, email, phone, vehicle_type, vehicle_number, license_number,
+        emergency_contact, address, area, city, availability, notes
+    ))
+    db.commit()
+
+    return jsonify({
+        "message": "Your Delivery Partner application has been submitted! Once the Administrator reviews your details and grants access, you can sign in.",
+        "request_id": req_id,
+        "status": "pending"
+    }), 201
+
+@app.route("/api/delivery-partner/request/status", methods=["GET"])
+def check_delivery_partner_request_status():
+    email = (request.args.get("email") or "").strip().lower()
+    if not email:
+        return jsonify({"status": "none", "message": "Provide an email to check status"})
+
+    db = get_db()
+    approved_user = db.execute(
+        "SELECT id, full_name, email, phone, area, city, vehicle_type, vehicle_number FROM users WHERE lower(email) = ? AND role = 'delivery_partner'",
+        (email,)
+    ).fetchone()
+    if approved_user:
+        return jsonify({"status": "approved", "partner": dict(approved_user)})
+
+    req_row = db.execute(
+        "SELECT * FROM delivery_partner_requests WHERE lower(email) = ? ORDER BY created_at DESC LIMIT 1",
+        (email,)
+    ).fetchone()
+    if req_row:
+        return jsonify({"status": req_row["status"], "request": dict(req_row)})
+
+    return jsonify({"status": "none", "message": "No Delivery Partner application found for this email."})
+
+@app.route("/api/delivery-partner/requests", methods=["GET"])
+def list_delivery_partner_requests():
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    db = get_db()
+    status_filter = (request.args.get("status") or "").strip().lower()
+    if status_filter:
+        rows = db.execute(
+            "SELECT * FROM delivery_partner_requests WHERE lower(status) = ? ORDER BY created_at DESC",
+            (status_filter,)
+        ).fetchall()
+    else:
+        rows = db.execute("SELECT * FROM delivery_partner_requests ORDER BY created_at DESC").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+@app.route("/api/delivery-partner/requests/<id>/approve", methods=["POST"])
+def approve_delivery_partner_request(id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    db = get_db()
+    req_row = db.execute("SELECT * FROM delivery_partner_requests WHERE id = ?", (id,)).fetchone()
+    if not req_row:
+        return jsonify({"error": "Delivery partner request not found"}), 404
+
+    db.execute(
+        "UPDATE delivery_partner_requests SET status = 'approved', updated_at = datetime('now') WHERE id = ?",
+        (id,)
+    )
+
+    email = (req_row["email"] or "").strip().lower()
+    existing_user = db.execute("SELECT * FROM users WHERE lower(email) = ?", (email,)).fetchone()
+    if existing_user:
+        db.execute("""
+            UPDATE users
+            SET role = 'delivery_partner',
+                full_name = ?,
+                phone = ?,
+                address = ?,
+                area = ?,
+                city = ?,
+                vehicle_type = ?,
+                vehicle_number = ?,
+                license_number = ?,
+                emergency_contact = ?,
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (
+            req_row["full_name"], req_row["phone"], req_row["address"],
+            req_row["area"], req_row["city"], req_row["vehicle_type"],
+            req_row["vehicle_number"], req_row["license_number"], req_row["emergency_contact"],
+            existing_user["id"]
+        ))
+    else:
+        new_rider_id = "rider-" + str(uuid.uuid4())[:8]
+        db.execute("""
+            INSERT INTO users (
+                id, email, full_name, phone, role, address, area, city,
+                latitude, longitude, vehicle_type, vehicle_number, license_number, emergency_contact
+            ) VALUES (?, ?, ?, ?, 'delivery_partner', ?, ?, ?, 13.0692, 74.9960, ?, ?, ?, ?)
+        """, (
+            new_rider_id, email, req_row["full_name"], req_row["phone"],
+            req_row["address"], req_row["area"], req_row["city"],
+            req_row["vehicle_type"], req_row["vehicle_number"], req_row["license_number"],
+            req_row["emergency_contact"]
+        ))
+    db.commit()
+
+    return jsonify({
+        "message": f"Access granted! {req_row['full_name']} can now sign in to the Delivery Partner Portal.",
+        "status": "approved"
+    })
+
+@app.route("/api/delivery-partner/requests/<id>/reject", methods=["POST"])
+def reject_delivery_partner_request(id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+
+    data = request.get_json() or {}
+    notes = (data.get("admin_notes") or "").strip()
+    db = get_db()
+    req_row = db.execute("SELECT * FROM delivery_partner_requests WHERE id = ?", (id,)).fetchone()
+    if not req_row:
+        return jsonify({"error": "Delivery partner request not found"}), 404
+
+    db.execute(
+        "UPDATE delivery_partner_requests SET status = 'rejected', admin_notes = ?, updated_at = datetime('now') WHERE id = ?",
+        (notes, id)
+    )
+    db.commit()
+    return jsonify({"message": f"Delivery Partner request from {req_row['full_name']} was rejected.", "status": "rejected"})
+
 @app.route("/api/delivery-partner/login", methods=["POST"])
 def delivery_partner_login():
     data = request.get_json() or {}
     email = (data.get("email") or "").strip().lower()
-    rider_id = data.get("rider_id")
+    rider_id = (data.get("rider_id") or "").strip()
 
     db = get_db()
+    row = None
     if rider_id:
-        row = db.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+        row = db.execute("SELECT * FROM users WHERE id = ? AND role = 'delivery_partner'", (rider_id,)).fetchone()
     elif email:
-        row = db.execute("SELECT * FROM users WHERE lower(email) = ?", (email,)).fetchone()
+        row = db.execute("SELECT * FROM users WHERE lower(email) = ? AND role = 'delivery_partner'", (email,)).fetchone()
+        if not row:
+            # Check if an approved request exists that should provision the rider
+            req_row = db.execute(
+                "SELECT * FROM delivery_partner_requests WHERE lower(email) = ? ORDER BY created_at DESC LIMIT 1",
+                (email,)
+            ).fetchone()
+            if req_row:
+                if req_row["status"] == "approved":
+                    new_rider_id = "rider-" + str(uuid.uuid4())[:8]
+                    db.execute("""
+                        INSERT INTO users (
+                            id, email, full_name, phone, role, address, area, city,
+                            latitude, longitude, vehicle_type, vehicle_number, license_number, emergency_contact
+                        ) VALUES (?, ?, ?, ?, 'delivery_partner', ?, ?, ?, 13.0692, 74.9960, ?, ?, ?, ?)
+                    """, (
+                        new_rider_id, email, req_row["full_name"], req_row["phone"],
+                        req_row["address"], req_row["area"], req_row["city"],
+                        req_row["vehicle_type"], req_row["vehicle_number"], req_row["license_number"],
+                        req_row["emergency_contact"]
+                    ))
+                    db.commit()
+                    row = db.execute("SELECT * FROM users WHERE id = ?", (new_rider_id,)).fetchone()
+                elif req_row["status"] == "pending":
+                    return jsonify({
+                        "error": "Access Pending: Your Delivery Partner request has been received and is awaiting Admin approval. Once the administrator grants access, you can sign in.",
+                        "request_status": "pending"
+                    }), 403
+                elif req_row["status"] == "rejected":
+                    return jsonify({
+                        "error": f"Access Declined: Your Delivery Partner application was rejected by Admin.{(' Reason: ' + req_row['admin_notes']) if req_row['admin_notes'] else ''}",
+                        "request_status": "rejected"
+                    }), 403
     else:
-        return jsonify({"error": "Email or Rider ID required"}), 400
+        return jsonify({"error": "Please enter your approved Rider Email address."}), 400
 
     if not row:
-        rider_id = "rider-" + str(uuid.uuid4())[:8]
-        name = data.get("name") or "Delivery Partner"
-        phone = data.get("phone") or "+91 98000 00000"
-        db.execute("""
-            INSERT INTO users (id, email, full_name, phone, role, city, area)
-            VALUES (?, ?, ?, ?, 'delivery_partner', 'Mumbai', 'Central')
-        """, (rider_id, email or f"{rider_id}@maxmarket.local", name, phone))
-        db.commit()
-        row = db.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+        return jsonify({
+            "error": "Access Denied: Only Admin-approved Delivery Partners can join. Please submit a 'Request Rider Access' application first.",
+            "request_status": "none"
+        }), 403
 
     token = f"DELIVERY_TOKEN_{row['id']}"
     return jsonify({
@@ -2042,8 +2368,8 @@ def delivery_partner_login():
 @app.route("/api/delivery-partner/orders", methods=["GET"])
 def delivery_partner_orders():
     user = get_current_user_from_request()
-    if not user:
-        return jsonify({"error": "Unauthorized"}), 401
+    if not user or user["role"] not in ("delivery_partner", "admin"):
+        return jsonify({"error": "Approved Delivery Partner access required"}), 403
 
     db = get_db()
     available_rows = db.execute("""
@@ -2093,8 +2419,8 @@ def delivery_partner_orders():
 @app.route("/api/delivery-partner/accept", methods=["POST"])
 def delivery_partner_accept():
     user = get_current_user_from_request()
-    if not user:
-        return jsonify({"error": "Unauthorized"}), 401
+    if not user or user["role"] not in ("delivery_partner", "admin"):
+        return jsonify({"error": "Approved Delivery Partner access required"}), 403
 
     data = request.get_json() or {}
     order_id = data.get("order_id")
@@ -2138,8 +2464,8 @@ def delivery_partner_accept():
 @app.route("/api/delivery-partner/status", methods=["POST"])
 def delivery_partner_update_status():
     user = get_current_user_from_request()
-    if not user:
-        return jsonify({"error": "Unauthorized"}), 401
+    if not user or user["role"] not in ("delivery_partner", "admin"):
+        return jsonify({"error": "Approved Delivery Partner access required"}), 403
 
     data = request.get_json() or {}
     order_id = data.get("order_id")

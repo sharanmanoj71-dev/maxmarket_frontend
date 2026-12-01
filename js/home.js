@@ -17,7 +17,7 @@
   let firebaseUser = null;
   let currentUserProfile = null;
   let vendorStatusData = null;
-  let area = localStorage.getItem('mm-area') || 'Your neighbourhood';
+  let area = localStorage.getItem('mm-area') || 'Moodbidri, Mangaluru';
   let liked = JSON.parse(localStorage.getItem('mm-wishlist') || '[]').map(String);
   let cart = JSON.parse(localStorage.getItem('mm-cart') || '[]');
   let comparedIds = JSON.parse(localStorage.getItem('mm-compared') || '[]').map(String);
@@ -405,7 +405,7 @@
         if (fullProf) {
           if ($('#customerAddressInput')) $('#customerAddressInput').value = fullProf.address || '';
           if ($('#customerAreaInput')) $('#customerAreaInput').value = fullProf.area || '';
-          if ($('#customerCityInput')) $('#customerCityInput').value = fullProf.city || 'Mumbai';
+          if ($('#customerCityInput')) $('#customerCityInput').value = fullProf.city || 'Moodbidri, Mangaluru';
           if ($('#customerLatInput')) $('#customerLatInput').value = fullProf.latitude ?? '';
           if ($('#customerLngInput')) $('#customerLngInput').value = fullProf.longitude ?? '';
           if ($('#profileDisplayName')) $('#profileDisplayName').textContent = fullProf.full_name || user.displayName || 'Customer';
@@ -556,8 +556,8 @@
       const pass = $('#regPasswordInput')?.value || '';
       const phone = ($('#regPhoneInput')?.value || '').trim();
       const addr = ($('#regAddressInput')?.value || '').trim();
-      const regArea = ($('#regAreaInput')?.value || '').trim() || 'Mumbai';
-      const city = ($('#regCityInput')?.value || '').trim() || 'Mumbai';
+      const regArea = ($('#regAreaInput')?.value || '').trim() || 'Vidyagiri, Moodbidri';
+      const city = ($('#regCityInput')?.value || '').trim() || 'Moodbidri, Mangaluru';
       const lat = parseFloat($('#regLatInput')?.value);
       const lng = parseFloat($('#regLngInput')?.value);
 
@@ -699,14 +699,14 @@
 
   // --- Location / Area Handling ---
   $('#changeArea').addEventListener('click', () => {
-    $('#areaInput').value = area === 'Your neighbourhood' ? '' : area;
+    $('#areaInput').value = area === 'Moodbidri, Mangaluru' ? '' : area;
     openModal('#areaDialog');
   });
   $('#closeArea').addEventListener('click', () => closeModal('#areaDialog'));
 
   $('#areaForm').addEventListener('submit', async e => {
     e.preventDefault();
-    area = $('#areaInput').value.trim() || 'Your neighbourhood';
+    area = $('#areaInput').value.trim() || 'Moodbidri, Mangaluru';
     localStorage.setItem('mm-area', area);
     updateProfileHeader();
     if (firebaseUser) {
@@ -1402,7 +1402,7 @@
           </tr>
           <tr>
             <th>Location</th>
-            ${compProducts.map(p => `<td style="text-align:center;color:var(--muted);">📍 ${escapeHtml(p.vendors?.city || 'Mumbai')}</td>`).join('')}
+            ${compProducts.map(p => `<td style="text-align:center;color:var(--muted);">📍 ${escapeHtml(p.vendors?.city || 'Moodbidri, Mangaluru')}</td>`).join('')}
           </tr>
           <tr>
             <th>Availability</th>

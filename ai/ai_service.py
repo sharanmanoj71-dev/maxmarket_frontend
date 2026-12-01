@@ -299,7 +299,7 @@ def parse_voice_query(transcript, categories_list):
     filler_patterns = [
         r"\b(?:find|search|show me|look for|i want|i need|get me|please|can you find|give me)\b",
         r"\b(?:under|below|less than|within|max|upto|up to)\s*\d+\s*(?:rupees|rs|inr)?\b",
-        r"\b(?:in mumbai|near me|nearby|around here|locally)\b",
+        r"\b(?:in moodbidri|in moodubidre|in mangalore|in mangaluru|near me|nearby|around here|locally)\b",
         r"\b(?:cheapest|cheap|affordable|expensive|latest|newest)\b",
         r"\b(?:products|items|things)\b"
     ]
@@ -435,7 +435,7 @@ def chat_with_gemini(api_key, message, history, catalog_summary, order_info=None
 
     system_instruction = f"""
     You are the official MAXMARKET AI Shopping Assistant.
-    MAXMARKET is a hyperlocal marketplace platform in India where neighbourhood customers discover verified local shops.
+    MAXMARKET is a hyperlocal marketplace platform serving Moodbidri, Mangaluru (Dakshina Kannada, Karnataka), where neighbourhood customers discover verified local shops.
 
     KEY POLICIES:
     1. PAYMENT: 100% Cash on Delivery (COD) ONLY. Customers pay cash when their package arrives at the doorstep. No credit card or online prepayment required.
@@ -527,7 +527,7 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                     }
                 else:
                     return {
-                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `COD-20261124-7891` or `ORD-MUM-8491`) or 10-digit mobile number.",
+                        "reply": f"I couldn't find an active order matching '{query_val}'. Please verify your Order ID (e.g., `COD-20261124-7891` or `ORD-MNG-8491`) or 10-digit mobile number.",
                         "suggested_products": [],
                         "suggested_actions": ["View My Orders", "Browse catalog"]
                     }
@@ -535,7 +535,7 @@ def chat_locally(message, catalog_products, categories, db_conn=None):
                 print("Order lookup error:", e)
         else:
             return {
-                "reply": "📦 To track your delivery, please provide your **Order ID** (e.g. `COD-20261124-7891` or `ORD-MUM-8491`) or your registered **10-digit mobile number**! All MAXMARKET deliveries are 100% Cash on Delivery (COD).",
+                "reply": "📦 To track your delivery, please provide your **Order ID** (e.g. `COD-20261124-7891` or `ORD-MNG-8491`) or your registered **10-digit mobile number**! All MAXMARKET deliveries in Moodbidri & Mangaluru are 100% Cash on Delivery (COD).",
                 "suggested_products": [],
                 "suggested_actions": ["Track COD-20261124-7891", "Browse catalog"]
             }

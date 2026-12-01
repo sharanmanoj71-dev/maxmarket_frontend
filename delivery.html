@@ -123,48 +123,145 @@
     </div>
   </header>
 
-  <!-- Separate Login Section -->
+  <!-- Separate Login & Admin-Approved Access Request Section -->
   <section class="center" id="authSection">
-    <div class="card auth-card" style="max-width:440px;">
-      <div style="text-align:center;margin-bottom:18px;">
-        <div style="font-size:42px;margin-bottom:8px;">🛵</div>
-        <h2 style="margin:0 0 6px;">Delivery Partner Sign In</h2>
-        <p class="muted" style="font-size:13px;margin:0;">Separate rider portal to claim live Cash on Delivery orders first-come, first-served.</p>
+    <div class="card auth-card" style="max-width:540px;">
+      <div style="text-align:center;margin-bottom:16px;">
+        <div style="font-size:40px;margin-bottom:6px;">🛵</div>
+        <h2 style="margin:0 0 6px;">Moodbidri · Mangaluru Delivery Partner Portal</h2>
+        <p class="muted" style="font-size:13px;margin:0;">Only <b>Admin-approved</b> riders can sign in to accept Cash on Delivery orders across Moodbidri & Mangaluru.</p>
       </div>
 
-      <!-- Quick Demo Rider Logins -->
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:18px;">
-        <b style="font-size:12px;color:#0b3d91;display:block;margin-bottom:8px;">🚀 Quick Demo Rider Logins (Instant Access):</b>
-        <button type="button" class="secondary" id="demoRider1Btn" style="width:100%;margin:0 0 8px;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-          <span>🛵 Arjun Verma (Mumbai Central)</span>
-          <span style="font-size:11px;color:#16a34a;font-weight:700;">Login →</span>
-        </button>
-        <button type="button" class="secondary" id="demoRider2Btn" style="width:100%;margin:0;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-          <span>🛵 Sanjay Patil (Suburbs Rider)</span>
-          <span style="font-size:11px;color:#16a34a;font-weight:700;">Login →</span>
-        </button>
+      <!-- Portal Auth Tabs -->
+      <div style="display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid #e2e8f0;padding-bottom:10px;">
+        <button type="button" id="riderAuthTabLogin" style="flex:1;margin:0;background:#0b3d91;font-size:12px;padding:9px 8px;">🛵 Approved Sign In</button>
+        <button type="button" id="riderAuthTabRequest" class="secondary" style="flex:1;margin:0;font-size:12px;padding:9px 8px;">📝 Request Access</button>
+        <button type="button" id="riderAuthTabStatus" class="secondary" style="flex:1;margin:0;font-size:12px;padding:9px 8px;">🔍 Check Status</button>
       </div>
 
-      <div style="text-align:center;margin:12px 0;color:#94a3b8;font-size:12px;">— or sign in / register with rider details —</div>
+      <!-- Panel 1: Approved Rider Sign In -->
+      <div id="riderLoginPanel">
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px;">
+          <b style="font-size:12px;color:#0b3d91;display:block;margin-bottom:8px;">🚀 Quick Demo Approved Riders (Moodbidri & Mangaluru):</b>
+          <button type="button" class="secondary" id="demoRider1Btn" style="width:100%;margin:0 0 8px;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
+            <span>🛵 Arjun Shetty (Swaraj Maidan, Moodbidri)</span>
+            <span style="font-size:11px;color:#16a34a;font-weight:700;">Approved · Login →</span>
+          </button>
+          <button type="button" class="secondary" id="demoRider2Btn" style="width:100%;margin:0;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
+            <span>🛵 Sanjay Poojary (Vidyagiri & Mangaluru)</span>
+            <span style="font-size:11px;color:#16a34a;font-weight:700;">Approved · Login →</span>
+          </button>
+        </div>
 
-      <form id="partnerLoginForm" style="display:flex;flex-direction:column;gap:10px;">
-        <div>
-          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Full Name</label>
-          <input type="text" id="riderNameInput" placeholder="e.g. Ramesh Kumar" style="margin:0;">
+        <form id="partnerLoginForm" style="display:flex;flex-direction:column;gap:10px;">
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Approved Rider Email *</label>
+            <input type="email" id="riderEmailInput" placeholder="e.g. kiran.rider@example.com" style="margin:0;" required>
+          </div>
+          <button type="submit" class="primary" style="margin-top:6px;padding:12px;font-size:14px;background:#0b3d91;">
+            Sign In to Delivery Partner Portal
+          </button>
+        </form>
+        <p id="loginMsg" style="font-size:12px;margin-top:10px;text-align:center;color:#ef4444;line-height:1.45;"></p>
+      </div>
+
+      <!-- Panel 2: Request Rider Access (Collects all required details) -->
+      <div id="riderRequestPanel" class="hidden">
+        <p class="muted" style="font-size:12px;margin:0 0 12px;line-height:1.5;">
+          Submit all required personal, vehicle, license, and Moodbidri/Mangaluru service area details. You can join once the Admin approves your application.
+        </p>
+        <form id="partnerRequestForm" style="display:flex;flex-direction:column;gap:9px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Full Name *</label>
+              <input id="reqRiderName" required placeholder="e.g. Kiran Gowda" style="margin:0;font-size:13px;">
+            </div>
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Contact Phone *</label>
+              <input id="reqRiderPhone" type="tel" required placeholder="+91 99001 22334" style="margin:0;font-size:13px;">
+            </div>
+          </div>
+
+          <div>
+            <label style="font-size:11px;font-weight:700;display:block;">Email Address (used to sign in after approval) *</label>
+            <input id="reqRiderEmail" type="email" required placeholder="you@example.com" style="margin:0;font-size:13px;">
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Vehicle Type *</label>
+              <select id="reqRiderVehicleType" required style="margin:0;font-size:13px;">
+                <option value="">Select vehicle…</option>
+                <option value="Scooter / Two-Wheeler">Scooter / Two-Wheeler</option>
+                <option value="Motorcycle">Motorcycle</option>
+                <option value="Bicycle">Bicycle</option>
+                <option value="Auto / Mini Van">Auto / Mini Van</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Vehicle Reg. No. *</label>
+              <input id="reqRiderVehicleNum" required placeholder="KA-19-HG-1234" style="margin:0;font-size:13px;text-transform:uppercase;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Driving License / ID No. *</label>
+              <input id="reqRiderLicense" required placeholder="KA19 20220012345" style="margin:0;font-size:13px;text-transform:uppercase;">
+            </div>
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Emergency Contact *</label>
+              <input id="reqRiderEmergency" required placeholder="Name & +91 Phone" style="margin:0;font-size:13px;">
+            </div>
+          </div>
+
+          <div>
+            <label style="font-size:11px;font-weight:700;display:block;">Home Street Address (Moodbidri / Mangaluru) *</label>
+            <input id="reqRiderAddress" required placeholder="Door No., Cross Road, Landmark" style="margin:0;font-size:13px;">
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">Service Area / Ward *</label>
+              <input id="reqRiderArea" required placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar" style="margin:0;font-size:13px;">
+            </div>
+            <div>
+              <label style="font-size:11px;font-weight:700;display:block;">City / Region</label>
+              <input id="reqRiderCity" value="Moodbidri, Mangaluru" style="margin:0;font-size:13px;">
+            </div>
+          </div>
+
+          <div>
+            <label style="font-size:11px;font-weight:700;display:block;">Preferred Shift Availability</label>
+            <select id="reqRiderShift" style="margin:0;font-size:13px;">
+              <option value="Full Time (9 AM - 9 PM)">Full Time (9 AM - 9 PM)</option>
+              <option value="Morning Shift (7 AM - 2 PM)">Morning Shift (7 AM - 2 PM)</option>
+              <option value="Evening Shift (2 PM - 9 PM)">Evening Shift (2 PM - 9 PM)</option>
+              <option value="Weekends Only">Weekends Only</option>
+            </select>
+          </div>
+
+          <div>
+            <label style="font-size:11px;font-weight:700;display:block;">Local Route Experience / Notes</label>
+            <textarea id="reqRiderNotes" rows="2" placeholder="Mention your familiarity with Moodbidri, Vidyagiri, Belvai, Ganjimutt, or Mangaluru routes…" style="margin:0;font-size:12px;"></textarea>
+          </div>
+
+          <button type="submit" id="submitRiderReqBtn" style="margin-top:6px;padding:12px;font-size:14px;background:#16a34a;">
+            Submit Delivery Partner Access Request →
+          </button>
+        </form>
+        <p id="reqRiderMsg" style="font-size:12px;margin-top:10px;text-align:center;line-height:1.45;"></p>
+      </div>
+
+      <!-- Panel 3: Check Approval Status -->
+      <div id="riderStatusPanel" class="hidden">
+        <p class="muted" style="font-size:12px;margin:0 0 12px;">Enter your application email to check if Admin has granted your Delivery Partner access.</p>
+        <div style="display:flex;gap:8px;">
+          <input type="email" id="checkRiderEmail" placeholder="Enter your applied email…" style="margin:0;flex:1;">
+          <button type="button" id="checkRiderStatusBtn" style="margin:0;white-space:nowrap;">Check Status</button>
         </div>
-        <div>
-          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Phone Number (for customer calls)</label>
-          <input type="tel" id="riderPhoneInput" placeholder="+91 98765 43210" style="margin:0;">
-        </div>
-        <div>
-          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Rider Email *</label>
-          <input type="email" id="riderEmailInput" placeholder="rider@maxmarket.local" style="margin:0;" required>
-        </div>
-        <button type="submit" class="primary" style="margin-top:6px;padding:12px;font-size:14px;background:#0b3d91;">
-          Enter Delivery Partner Portal
-        </button>
-      </form>
-      <p id="loginMsg" style="font-size:12px;margin-top:10px;text-align:center;color:#ef4444;"></p>
+        <div id="riderStatusResult" style="margin-top:14px;font-size:13px;line-height:1.5;"></div>
+      </div>
     </div>
   </section>
 
@@ -175,9 +272,9 @@
     <section class="card" style="margin-bottom:20px;background:linear-gradient(135deg, #0b3d91 0%, #1e3a8a 100%);color:white;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
         <div>
-          <span style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#93c5fd;font-weight:700;">ON-DUTY DELIVERY PARTNER</span>
+          <span style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#93c5fd;font-weight:700;">APPROVED DELIVERY PARTNER</span>
           <h2 id="partnerWelcomeName" style="margin:4px 0;font-size:24px;color:white;">Welcome, Partner</h2>
-          <p id="partnerWelcomeZone" style="margin:0;font-size:13px;color:#cbd5e1;">📍 Assigned Zone: Mumbai Metro Area · COD Cash Handler</p>
+          <p id="partnerWelcomeZone" style="margin:0;font-size:13px;color:#cbd5e1;">📍 Assigned Zone: Moodbidri, Mangaluru · COD Cash Handler</p>
         </div>
         <div style="display:flex;gap:12px;align-items:center;">
           <button type="button" id="refreshJobsBtn" class="secondary" style="background:rgba(255,255,255,0.15);color:white;border:1px solid rgba(255,255,255,0.3);margin:0;padding:8px 14px;font-size:12px;">
@@ -348,7 +445,8 @@
 
       if (currentPartner) {
         $('#partnerWelcomeName').textContent = 'Welcome, ' + (currentPartner.full_name || 'Delivery Partner');
-        $('#partnerWelcomeZone').textContent = `📍 Assigned Zone: ${currentPartner.city || 'Mumbai'} (${currentPartner.area || 'Central'}) · COD Cash Handler`;
+        const veh = currentPartner.vehicle_number ? ` · 🛵 ${currentPartner.vehicle_type || 'Vehicle'} (${currentPartner.vehicle_number})` : '';
+        $('#partnerWelcomeZone').textContent = `📍 Zone: ${currentPartner.city || 'Moodbidri, Mangaluru'} (${currentPartner.area || 'Moodbidri Town'})${veh} · COD Cash Handler`;
       }
 
       loadDeliveryJobs();
@@ -587,13 +685,96 @@
       toast(`✅ Order ${orderId} delivered! ${money(amount)} cash collected.`);
     };
 
+    function switchAuthPanel(mode) {
+      $('#riderAuthTabLogin').className = mode === 'login' ? '' : 'secondary';
+      $('#riderAuthTabLogin').style.background = mode === 'login' ? '#0b3d91' : '';
+      $('#riderAuthTabRequest').className = mode === 'request' ? '' : 'secondary';
+      $('#riderAuthTabRequest').style.background = mode === 'request' ? '#0b3d91' : '';
+      $('#riderAuthTabStatus').className = mode === 'status' ? '' : 'secondary';
+      $('#riderAuthTabStatus').style.background = mode === 'status' ? '#0b3d91' : '';
+
+      $('#riderLoginPanel').classList.toggle('hidden', mode !== 'login');
+      $('#riderRequestPanel').classList.toggle('hidden', mode !== 'request');
+      $('#riderStatusPanel').classList.toggle('hidden', mode !== 'status');
+    }
+
+    $('#riderAuthTabLogin').onclick = () => switchAuthPanel('login');
+    $('#riderAuthTabRequest').onclick = () => switchAuthPanel('request');
+    $('#riderAuthTabStatus').onclick = () => switchAuthPanel('status');
+
     $('#partnerLoginForm').onsubmit = e => {
       e.preventDefault();
       loginPartner({
-        name: $('#riderNameInput').value.trim() || 'Delivery Partner',
-        phone: $('#riderPhoneInput').value.trim(),
         email: $('#riderEmailInput').value.trim()
       });
+    };
+
+    $('#partnerRequestForm').onsubmit = async e => {
+      e.preventDefault();
+      const btn = $('#submitRiderReqBtn');
+      const msgEl = $('#reqRiderMsg');
+      btn.disabled = true;
+      btn.textContent = 'Submitting Application…';
+      msgEl.textContent = '';
+
+      const payload = {
+        full_name: $('#reqRiderName').value.trim(),
+        phone: $('#reqRiderPhone').value.trim(),
+        email: $('#reqRiderEmail').value.trim(),
+        vehicle_type: $('#reqRiderVehicleType').value,
+        vehicle_number: $('#reqRiderVehicleNum').value.trim(),
+        license_number: $('#reqRiderLicense').value.trim(),
+        emergency_contact: $('#reqRiderEmergency').value.trim(),
+        address: $('#reqRiderAddress').value.trim(),
+        area: $('#reqRiderArea').value.trim(),
+        city: $('#reqRiderCity').value.trim() || 'Moodbidri, Mangaluru',
+        availability: $('#reqRiderShift').value,
+        notes: $('#reqRiderNotes').value.trim()
+      };
+
+      try {
+        const res = await api('/delivery-partner/request', { method: 'POST', body: payload });
+        msgEl.style.color = '#15803d';
+        msgEl.innerHTML = `✅ <b>Request Submitted (${escapeHtml(res.request_id)})</b><br>${escapeHtml(res.message)}`;
+        $('#partnerRequestForm').reset();
+        $('#reqRiderCity').value = 'Moodbidri, Mangaluru';
+        toast('Delivery Partner access request submitted for Admin review!');
+      } catch (err) {
+        msgEl.style.color = '#dc2626';
+        msgEl.textContent = '⚠️ ' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Submit Delivery Partner Access Request →';
+      }
+    };
+
+    $('#checkRiderStatusBtn').onclick = async () => {
+      const email = $('#checkRiderEmail').value.trim();
+      const box = $('#riderStatusResult');
+      if (!email) return;
+      box.innerHTML = '<span class="muted">Checking application status…</span>';
+      try {
+        const res = await api(`/delivery-partner/request/status?email=${encodeURIComponent(email)}`);
+        if (res.status === 'approved') {
+          box.innerHTML = `<div style="background:#dcfce7;color:#15803d;padding:12px;border-radius:10px;border:1px solid #bbf7d0;">
+            <b>✅ Access Granted!</b><br>Admin has approved your Delivery Partner account. Go to the <b>Approved Sign In</b> tab and enter <b>${escapeHtml(email)}</b> to start accepting deliveries!
+          </div>`;
+        } else if (res.status === 'pending') {
+          box.innerHTML = `<div style="background:#fef3c7;color:#b45309;padding:12px;border-radius:10px;border:1px solid #fde68a;">
+            <b>⏳ Pending Admin Approval</b><br>Application <b>${escapeHtml(res.request?.id || '')}</b> for <b>${escapeHtml(res.request?.full_name || '')}</b> is waiting for Admin review. You can join as soon as the Administrator grants access.
+          </div>`;
+        } else if (res.status === 'rejected') {
+          box.innerHTML = `<div style="background:#fee2e2;color:#b91c1c;padding:12px;border-radius:10px;border:1px solid #fecaca;">
+            <b>❌ Request Declined</b><br>Unfortunately your application was declined.${res.request?.admin_notes ? ' Note: ' + escapeHtml(res.request.admin_notes) : ''}
+          </div>`;
+        } else {
+          box.innerHTML = `<div style="background:#f1f5f9;color:#475569;padding:12px;border-radius:10px;">
+            No Delivery Partner application found for <b>${escapeHtml(email)}</b>. Please submit a request in the <b>Request Access</b> tab.
+          </div>`;
+        }
+      } catch (err) {
+        box.innerHTML = `<span style="color:#dc2626;">Error: ${escapeHtml(err.message)}</span>`;
+      }
     };
 
     $('#demoRider1Btn').onclick = () => loginPartner({ rider_id: 'rider-arjun-1' });

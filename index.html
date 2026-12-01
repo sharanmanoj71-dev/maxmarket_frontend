@@ -231,8 +231,8 @@
       <label>Phone Number *<input id="regPhoneInput" type="tel" placeholder="+91 98765 43210"></label>
       <label>Delivery Address *<input id="regAddressInput" placeholder="Flat / House No., Street, Building"></label>
       <div class="checkout-grid">
-        <label>Neighborhood Area<input id="regAreaInput" placeholder="e.g. Bandra West, Dadar"></label>
-        <label>City<input id="regCityInput" value="Mumbai" placeholder="City"></label>
+        <label>Neighborhood Area<input id="regAreaInput" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar"></label>
+        <label>City<input id="regCityInput" value="Moodbidri, Mangaluru" placeholder="City"></label>
       </div>
 
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin:10px 0;">
@@ -241,8 +241,8 @@
           <button type="button" id="regDetectGpsBtn" class="secondary" style="font-size:11px;padding:5px 10px;margin:0;font-weight:700;">📍 Detect GPS</button>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px;">
-          <input id="regLatInput" type="number" step="any" placeholder="Latitude (e.g. 19.0760)" style="font-size:11px;padding:7px;margin:0;">
-          <input id="regLngInput" type="number" step="any" placeholder="Longitude (e.g. 72.8777)" style="font-size:11px;padding:7px;margin:0;">
+          <input id="regLatInput" type="number" step="any" placeholder="Latitude (e.g. 13.0692)" style="font-size:11px;padding:7px;margin:0;">
+          <input id="regLngInput" type="number" step="any" placeholder="Longitude (e.g. 74.9960)" style="font-size:11px;padding:7px;margin:0;">
         </div>
         <div id="regGeofenceStatus" style="font-size:11px;font-weight:700;color:#64748b;margin-top:4px;">
           Click "Detect GPS" to verify your address is within our delivery zone.
@@ -291,8 +291,8 @@
     </div>
     <label>Street / Building Address<input id="customerAddressInput" placeholder="Flat No., Building Name, Street"></label>
     <div class="checkout-grid">
-      <label>Area / Neighborhood<input id="customerAreaInput" placeholder="e.g. Bandra West, Dadar"></label>
-      <label>City<input id="customerCityInput" placeholder="City" value="Mumbai"></label>
+      <label>Area / Neighborhood<input id="customerAreaInput" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar"></label>
+      <label>City<input id="customerCityInput" placeholder="City" value="Moodbidri, Mangaluru"></label>
     </div>
 
     <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin:10px 0;">
@@ -377,8 +377,8 @@
     <label>Contact Email *<input required type="email" name="email" id="reqEmailInput" placeholder="owner@example.com"></label>
     <label>Phone Number *<input required type="tel" name="phone" placeholder="+91 98765 43210"></label>
     <div class="checkout-grid">
-      <label>City *<input required name="city" value="Mumbai" placeholder="City"></label>
-      <label>Area / Street<input name="address" placeholder="e.g. Bandra West, Market Rd"></label>
+      <label>City *<input required name="city" value="Moodbidri, Mangaluru" placeholder="City"></label>
+      <label>Area / Street<input name="address" placeholder="e.g. Vidyagiri, Swaraj Maidan Rd"></label>
     </div>
     <label>What products do you sell? *<textarea required name="description" rows="3" placeholder="Tell us about the products and categories your shop offers…"></textarea></label>
     <button class="primary full" type="submit" id="submitRequestBtn">Submit Shop Request <span>→</span></button>
@@ -436,8 +436,8 @@
       <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
       <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. Flat 302, Green Heights, SV Road"></label>
       <div class="checkout-grid">
-        <label>Area / Landmark<input id="codCustomerArea" placeholder="e.g. Bandra West"></label>
-        <label>City<input id="codCustomerCity" value="Mumbai" placeholder="City"></label>
+        <label>Area / Landmark<input id="codCustomerArea" placeholder="e.g. Vidyagiri, Swaraj Maidan"></label>
+        <label>City<input id="codCustomerCity" value="Moodbidri, Mangaluru" placeholder="City"></label>
       </div>
       <label>Special Delivery Instructions (optional)<input id="codNotes" placeholder="e.g. Ring the doorbell, leave with guard"></label>
     </div>
@@ -568,7 +568,7 @@
   </div>
 
   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">
-    Try saying: <i>"Show bakery treats"</i>, <i>"Organic veggies in Mumbai"</i>, or <i>"Earbuds under 1500"</i>
+    Try saying: <i>"Show bakery treats"</i>, <i>"Organic veggies in Moodbidri"</i>, or <i>"Earbuds under 1500"</i>
   </div>
 
   <button type="button" class="primary full" id="stopVoiceSearchBtn">Done Speaking →</button>

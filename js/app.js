@@ -1,4 +1,4 @@
-let categories = [], vendors = [], products = [], vendorRequests = [], orders = [], user = null;
+let categories = [], vendors = [], products = [], vendorRequests = [], riderRequests = [], orders = [], user = null;
 let currentVendorShop = null;
 let isVendorView = false;
 let selectedGoogleImageUrl = '';
@@ -100,6 +100,7 @@ function configurePortalRoleUI() {
     tabVendors?.classList.add('hidden');
     tabRequests?.classList.add('hidden');
     tabCategories?.classList.add('hidden');
+    $('tabRiderrequestsBtn')?.classList.add('hidden');
     $('tabCouponsBtn')?.classList.add('hidden');
     $('tabGeofenceBtn')?.classList.add('hidden');
     tabMyShop?.classList.remove('hidden');
@@ -130,6 +131,7 @@ function configurePortalRoleUI() {
     tabVendors?.classList.remove('hidden');
     tabRequests?.classList.remove('hidden');
     tabCategories?.classList.remove('hidden');
+    $('tabRiderrequestsBtn')?.classList.remove('hidden');
     $('tabCouponsBtn')?.classList.remove('hidden');
     $('tabGeofenceBtn')?.classList.remove('hidden');
     tabMyShop?.classList.add('hidden');
@@ -260,12 +262,13 @@ async function loadAll() {
       renderProducts();
       renderOrders();
     } else {
-      const [c, v, p, r, o] = await Promise.all([
+      const [c, v, p, r, o, rr] = await Promise.all([
         window.mmApiFetch('/categories').catch(() => []),
         window.mmApiFetch('/vendors').catch(() => []),
         window.mmApiFetch('/products').catch(() => []),
         window.mmApiFetch('/vendor-requests').catch(() => []),
-        window.mmApiFetch('/orders').catch(() => [])
+        window.mmApiFetch('/orders').catch(() => []),
+        window.mmApiFetch('/delivery-partner/requests').catch(() => [])
       ]);
 
       categories = c || [];
@@ -273,8 +276,10 @@ async function loadAll() {
       products = p || [];
       vendorRequests = r || [];
       orders = o || [];
+      riderRequests = rr || [];
 
       const pendingRequests = vendorRequests.filter(x => x.status === 'pending').length;
+      const pendingRiderReqs = riderRequests.filter(x => x.status === 'pending').length;
       const pendingOrders = orders.filter(x => x.order_status === 'Pending').length;
 
       $('productCount').textContent = products.length;
@@ -284,12 +289,14 @@ async function loadAll() {
       $('orderCount').textContent = orders.length;
 
       $('tabReqBadge').textContent = pendingRequests;
+      if ($('tabRiderReqBadge')) $('tabRiderReqBadge').textContent = pendingRiderReqs;
       $('tabOrderBadge').textContent = pendingOrders;
 
       renderSelects();
       renderProducts();
       renderVendors();
       renderVendorRequests();
+      renderRiderRequests();
       renderOrders();
       renderCategoriesList();
     }
@@ -302,7 +309,7 @@ async function loadAll() {
 // --- Tab Switching ---
 window.switchTab = function (tab) {
   currentTab = tab;
-  ['catalog', 'vendors', 'requests', 'orders', 'myshop', 'categories', 'coupons', 'geofence', 'ai'].forEach(t => {
+  ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'myshop', 'categories', 'coupons', 'geofence', 'ai'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
     const sec = $(`${t}Section`);
     if (btn) btn.classList.toggle('active', t === tab);
@@ -322,7 +329,7 @@ window.switchTab = function (tab) {
 };
 
 function showPage(page) {
-  ['catalogSection', 'vendorsSection', 'requestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'riderrequestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -440,6 +447,94 @@ window.rejectVendorRequest = async function (id) {
       body: { admin_notes: reason }
     });
     alert('Vendor request marked as rejected.');
+    await loadAll();
+  } catch (err) {
+    alert('Rejection failed: ' + err.message);
+  }
+};
+
+// --- Delivery Partner Access Requests (Admin Grant / Reject Workflow) ---
+function renderRiderRequests() {
+  const container = $('riderRequestsBody');
+  if (!container) return;
+  const filter = $('riderReqStatusFilter')?.value;
+  let list = [...riderRequests];
+  if (filter) list = list.filter(r => r.status === filter);
+
+  if (!list.length) {
+    container.innerHTML = '<div class="empty-state">No delivery partner requests matching filter.</div>';
+    return;
+  }
+
+  container.innerHTML = list.map(req => {
+    const isPending = req.status === 'pending';
+    const isApproved = req.status === 'approved';
+    const statusColor = isPending ? '#b54708' : (isApproved ? '#027a48' : '#b42318');
+    const statusBg = isPending ? '#fef0c7' : (isApproved ? '#d1fadf' : '#fee4e2');
+
+    return `
+      <div class="request-card">
+        <div class="req-header">
+          <div>
+            <h3 style="margin:0 0 4px 0;font-size:16px;">🛵 ${escapeHtml(req.full_name)}</h3>
+            <span class="muted" style="font-size:12px;">Submitted: ${new Date(req.created_at).toLocaleString()} · Request ID: ${escapeHtml(req.id)}</span>
+          </div>
+          <span style="background:${statusBg};color:${statusColor};padding:4px 10px;border-radius:12px;font-size:11px;font-weight:800;text-transform:uppercase;">
+            ${escapeHtml(req.status)}
+          </span>
+        </div>
+
+        <div class="req-details" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));">
+          <div><b>Email (Login ID):</b> ${escapeHtml(req.email)}</div>
+          <div><b>Phone:</b> ${escapeHtml(req.phone)}</div>
+          <div><b>Vehicle Type:</b> ${escapeHtml(req.vehicle_type)}</div>
+          <div><b>Vehicle Reg. No.:</b> ${escapeHtml(req.vehicle_number)}</div>
+          <div><b>Driving License / ID:</b> ${escapeHtml(req.license_number)}</div>
+          <div><b>Emergency Contact:</b> ${escapeHtml(req.emergency_contact)}</div>
+          <div><b>Service Area:</b> ${escapeHtml(req.area)}, ${escapeHtml(req.city || 'Moodbidri, Mangaluru')}</div>
+          <div><b>Home Address:</b> ${escapeHtml(req.address)}</div>
+          <div><b>Shift Availability:</b> ${escapeHtml(req.availability || 'Full Time')}</div>
+        </div>
+
+        ${req.notes ? `<div class="req-desc"><b>Experience / Notes:</b> ${escapeHtml(req.notes)}</div>` : ''}
+
+        ${isPending ? `
+          <div class="req-actions">
+            <button class="btn-reject" onclick="rejectRiderRequest('${escapeHtml(req.id)}')">✕ Reject</button>
+            <button class="btn-approve" onclick="approveRiderRequest('${escapeHtml(req.id)}')">✓ Grant Rider Access (Approve)</button>
+          </div>
+        ` : `
+          <div style="font-size:12px;color:#64748b;text-align:right;">
+            Rider application status: <b>${escapeHtml(req.status)}</b>${req.admin_notes ? ' · Note: ' + escapeHtml(req.admin_notes) : ''}
+          </div>
+        `}
+      </div>
+    `;
+  }).join('');
+}
+
+if ($('riderReqStatusFilter')) $('riderReqStatusFilter').onchange = renderRiderRequests;
+
+window.approveRiderRequest = async function (id) {
+  if (!confirm('Grant Delivery Partner Portal access to this applicant?')) return;
+  try {
+    const res = await window.mmApiFetch(`/delivery-partner/requests/${encodeURIComponent(id)}/approve`, { method: 'POST' });
+    alert(res.message || 'Delivery Partner access granted!');
+    await loadAll();
+  } catch (err) {
+    alert('Approval failed: ' + err.message);
+  }
+};
+
+window.rejectRiderRequest = async function (id) {
+  const reason = prompt('Enter rejection reason (optional):', 'Incomplete or unverified license/vehicle details');
+  if (reason === null) return;
+  try {
+    await window.mmApiFetch(`/delivery-partner/requests/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: { admin_notes: reason }
+    });
+    alert('Delivery Partner application rejected.');
     await loadAll();
   } catch (err) {
     alert('Rejection failed: ' + err.message);
@@ -1195,9 +1290,9 @@ if ($('saveCouponAdminBtn')) {
 async function loadDeliveryGeofenceSettings() {
   try {
     const s = await window.mmApiFetch('/delivery/settings');
-    if ($('settingHubName')) $('settingHubName').value = s.hub_name || 'MAXMARKET Central Hub (Mumbai)';
-    if ($('settingHubLat')) $('settingHubLat').value = s.hub_lat ?? 19.0760;
-    if ($('settingHubLng')) $('settingHubLng').value = s.hub_lng ?? 72.8777;
+    if ($('settingHubName')) $('settingHubName').value = s.hub_name || 'MAXMARKET Central Hub (Moodbidri, Mangaluru)';
+    if ($('settingHubLat')) $('settingHubLat').value = s.hub_lat ?? 13.0692;
+    if ($('settingHubLng')) $('settingHubLng').value = s.hub_lng ?? 74.9960;
     if ($('settingMaxRadius')) $('settingMaxRadius').value = s.max_radius_km ?? 25.0;
     if ($('settingRangeEnabled')) $('settingRangeEnabled').checked = !!s.range_enabled;
     const msgEl = $('geofenceSaveMsg');
@@ -1231,7 +1326,7 @@ if ($('detectAdminHubBtn')) {
 
 if ($('saveDeliverySettingsBtn')) {
   $('saveDeliverySettingsBtn').onclick = async () => {
-    const hubName = $('settingHubName').value.trim() || 'MAXMARKET Central Hub (Mumbai)';
+    const hubName = $('settingHubName').value.trim() || 'MAXMARKET Central Hub (Moodbidri, Mangaluru)';
     const hubLat = parseFloat($('settingHubLat').value);
     const hubLng = parseFloat($('settingHubLng').value);
     const maxRadius = parseFloat($('settingMaxRadius').value);

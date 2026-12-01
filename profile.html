@@ -100,8 +100,8 @@
           <input id="profRegPhone" type="tel" placeholder="Phone Number *">
           <input id="profRegAddress" placeholder="Delivery Address *">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <input id="profRegArea" placeholder="Area (e.g. Bandra)">
-            <input id="profRegCity" value="Mumbai" placeholder="City">
+            <input id="profRegArea" placeholder="Area (e.g. Vidyagiri, Moodbidri)">
+            <input id="profRegCity" value="Moodbidri, Mangaluru" placeholder="City">
           </div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin:8px 0;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -163,27 +163,27 @@
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
               <div>
                 <label style="font-size:12px;font-weight:700;">Area / Neighborhood</label>
-                <input id="editArea" placeholder="e.g. Bandra West, Dadar">
+                <input id="editArea" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar">
               </div>
               <div>
                 <label style="font-size:12px;font-weight:700;">City</label>
-                <input id="editCity" value="Mumbai" placeholder="Mumbai">
+                <input id="editCity" value="Moodbidri, Mangaluru" placeholder="Moodbidri, Mangaluru">
               </div>
             </div>
 
             <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:12px 0;">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                <b style="font-size:13px;color:#0b3d91;">📍 Exact GPS Location & Delivery Zone</b>
+                <b style="font-size:13px;color:#0b3d91;">📍 Exact GPS Location & Delivery Zone (Moodbidri, Mangaluru)</b>
                 <button type="button" id="editDetectGpsBtn" class="secondary small">📍 Auto-Detect GPS</button>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
                 <div>
                   <label style="font-size:11px;font-weight:700;">Latitude</label>
-                  <input id="editLat" type="number" step="any" placeholder="19.0760">
+                  <input id="editLat" type="number" step="any" placeholder="13.0692">
                 </div>
                 <div>
                   <label style="font-size:11px;font-weight:700;">Longitude</label>
-                  <input id="editLng" type="number" step="any" placeholder="72.8777">
+                  <input id="editLng" type="number" step="any" placeholder="74.9960">
                 </div>
               </div>
               <div id="editGeofenceStatus" class="geofence-pill geofence-neutral">
@@ -209,7 +209,7 @@
               </div>
               <div style="display:flex;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid #edf0f4;">
                 <span class="muted">Delivery City</span>
-                <b id="summaryCity">Mumbai</b>
+                <b id="summaryCity">Moodbidri, Mangaluru</b>
               </div>
               <div style="display:flex;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid #edf0f4;">
                 <span class="muted">COD Orders Placed</span>
@@ -364,8 +364,8 @@
               full_name: $('#profRegName').value.trim(),
               phone: $('#profRegPhone').value.trim(),
               address: $('#profRegAddress').value.trim(),
-              area: $('#profRegArea').value.trim() || 'Mumbai',
-              city: $('#profRegCity').value.trim() || 'Mumbai',
+              area: $('#profRegArea').value.trim() || 'Vidyagiri, Moodbidri',
+              city: $('#profRegCity').value.trim() || 'Moodbidri, Mangaluru',
               latitude: !isNaN(lat) ? lat : null,
               longitude: !isNaN(lng) ? lng : null,
               location_source: 'registration_gps'
@@ -401,14 +401,14 @@
           $('#heroEmail').textContent = prof.email || user.email || '';
           $('#heroRoleBadge').textContent = (prof.role || 'customer').toUpperCase();
           $('#summaryRole').textContent = (prof.role || 'customer').toUpperCase();
-          $('#summaryCity').textContent = prof.city || 'Mumbai';
+          $('#summaryCity').textContent = prof.city || 'Moodbidri, Mangaluru';
 
           $('#editFullName').value = prof.full_name || '';
           $('#editEmail').value = prof.email || user.email || '';
           $('#editPhone').value = prof.phone || '';
           $('#editAddress').value = prof.address || '';
           $('#editArea').value = prof.area || '';
-          $('#editCity').value = prof.city || 'Mumbai';
+          $('#editCity').value = prof.city || 'Moodbidri, Mangaluru';
           $('#editLat').value = prof.latitude ?? '';
           $('#editLng').value = prof.longitude ?? '';
 
@@ -454,7 +454,7 @@
               phone: $('#editPhone').value.trim(),
               address: $('#editAddress').value.trim(),
               area: $('#editArea').value.trim(),
-              city: $('#editCity').value.trim() || 'Mumbai',
+              city: $('#editCity').value.trim() || 'Moodbidri, Mangaluru',
               latitude: !isNaN(lat) ? lat : null,
               longitude: !isNaN(lng) ? lng : null,
               location_source: 'profile_page'

@@ -6,7 +6,7 @@
 
 > **Live Deployment:** [https://maxmarketfrontend.vercel.app](https://maxmarketfrontend.vercel.app)
 
-MAXMARKET is a modern hyperlocal e-commerce web platform connecting local Mumbai neighborhood vendors with community shoppers. The platform is designed around 100% **Cash on Delivery (COD)**, zero upfront barriers, and integrated with next-generation **Multimodal AI capabilities**.
+MAXMARKET is a modern hyperlocal e-commerce web platform connecting local **Moodbidri & Mangaluru** (Dakshina Kannada) neighborhood vendors with community shoppers. The platform is designed around 100% **Cash on Delivery (COD)**, Admin-approved Delivery Partner onboarding, GPS geofenced delivery zones (`13.0692, 74.9960` central hub), and integrated **Multimodal AI capabilities**.
 
 ---
 
@@ -19,11 +19,11 @@ MAXMARKET is a modern hyperlocal e-commerce web platform connecting local Mumbai
 
 ### 2. 🎙️ Voice Search
 * Voice input powered by the Web Speech API with natural language intent extraction.
-* Parses spoken speech like *"Find organic mangoes under 700 rupees"* or *"Show me fresh paneer from Dadar"*, extracting category filters, price thresholds, and search terms.
+* Parses spoken speech like *"Find organic mangoes under 700 rupees"* or *"Show me fresh paneer from Vidyagiri, Moodbidri"*, extracting category filters, price thresholds, and search terms.
 
 ### 3. 🎯 Affinity Auto-Recommendations
 * Dynamically updates as users view catalog products and upload search images.
-* Calculates category and vendor affinity weights to suggest related products across Mumbai vendors in real-time.
+* Calculates category and vendor affinity weights to suggest related products across Moodbidri & Mangaluru vendors in real-time.
 
 ### 4. 🕒 Recently Viewed Products
 * Local persistent shelf tracking recently inspected items.
@@ -32,14 +32,18 @@ MAXMARKET is a modern hyperlocal e-commerce web platform connecting local Mumbai
 ### 5. 🤖 AI Shopping Copilot Chatbot
 * Hyperlocal conversational assistant available 24/7 on the bottom-right corner.
 * Answers questions on vendor locations, products, and Cash on Delivery rules.
-* **Live Order Tracking**: Instant tracking for active orders using Order IDs (e.g., `COD-20261124-7891`, `ORD-MUM-8491`) or registered 10-digit phone numbers.
+* **Live Order Tracking**: Instant tracking for active orders using Order IDs (e.g., `COD-20261201-5510`, `ORD-MNG-8491`) or registered 10-digit phone numbers.
 * Dismissible via close button (`×`), minimize (`−`), outside click, or `Escape` key.
+
+### 6. 🛵 Admin-Approved Delivery Partner Portal (`delivery.html`)
+* Delivery partners apply via a complete onboarding form (Full Name, Phone, Email, Vehicle Type, Registration Number, Driving License/ID, Emergency Contact, Moodbidri/Mangaluru Street Address, Service Ward/Area, Shift Availability).
+* Admin reviews and grants/rejects access in `admin.html` (`🛵 Rider Requests`). Only approved riders can sign in and accept COD deliveries first-come-first-served.
 
 ---
 
 ## 🏬 Product Catalog & Categories
 
-Populated with 37+ verified products across 14 neighborhood Mumbai sellers:
+Populated with 37+ verified products across 14 Moodbidri & Mangaluru local sellers (Vidyagiri, Swaraj Maidan, Alangar, Belvai, Ganjimutt, Kadri, Hampankatta):
 
 | Category | Icon | Highlights |
 | :--- | :---: | :--- |

@@ -81,6 +81,9 @@
       <button class="tab-btn" id="tabRequestsBtn" onclick="switchTab('requests')">
         📋 Vendor Requests <span class="badge-count" id="tabReqBadge">0</span>
       </button>
+      <button class="tab-btn" id="tabRiderrequestsBtn" onclick="switchTab('riderrequests')">
+        🛵 Rider Requests <span class="badge-count" id="tabRiderReqBadge">0</span>
+      </button>
       <button class="tab-btn" id="tabOrdersBtn" onclick="switchTab('orders')">
         💵 COD Orders <span class="badge-count" id="tabOrderBadge">0</span>
       </button>
@@ -139,6 +142,27 @@
       </div>
       <div id="requestsBody" style="margin-top:16px;">
         <p class="muted">Loading vendor requests…</p>
+      </div>
+    </section>
+
+    <!-- TAB 3B: Delivery Partner Requests (Admin Only) -->
+    <section class="card hidden" id="riderrequestsSection">
+      <div class="row section-head">
+        <div>
+          <h2>🛵 Delivery Partner Access Requests (Moodbidri & Mangaluru)</h2>
+          <p class="muted">Verify vehicle registration, driving license, emergency contact, and Moodbidri/Mangaluru service area before granting Rider Portal access.</p>
+        </div>
+        <div class="head-actions">
+          <select id="riderReqStatusFilter" style="width:auto;margin:0;">
+            <option value="">All Statuses</option>
+            <option value="pending" selected>Pending Review</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+      <div id="riderRequestsBody" style="margin-top:16px;">
+        <p class="muted">Loading delivery partner requests…</p>
       </div>
     </section>
 
@@ -287,16 +311,16 @@
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:20px;">
           <h3 style="font-size:14px;color:#0b3d91;margin:0 0 12px;">🏢 Central Hub Coordinates</h3>
           <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub / Store Center Name</label>
-          <input id="settingHubName" placeholder="e.g. MAXMARKET Central Hub (Mumbai)" style="width:100%;margin-bottom:12px;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+          <input id="settingHubName" placeholder="e.g. MAXMARKET Central Hub (Moodbidri, Mangaluru)" style="width:100%;margin-bottom:12px;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
             <div>
               <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub Latitude</label>
-              <input id="settingHubLat" type="number" step="any" placeholder="19.0760" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+              <input id="settingHubLat" type="number" step="any" placeholder="13.0692" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
             </div>
             <div>
               <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Hub Longitude</label>
-              <input id="settingHubLng" type="number" step="any" placeholder="72.8777" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
+              <input id="settingHubLng" type="number" step="any" placeholder="74.9960" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:6px;">
             </div>
           </div>
 
@@ -326,8 +350,8 @@
       <div style="background:#f0f7ff;border:1px solid #bfdbfe;border-radius:12px;padding:16px;margin-top:16px;">
         <h3 style="font-size:13px;color:#1e40af;margin:0 0 8px;">🧪 Test Customer Location Against Active Geofence</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-          <input id="testLatInput" type="number" step="any" placeholder="Customer Lat (e.g. 19.0800)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
-          <input id="testLngInput" type="number" step="any" placeholder="Customer Lng (e.g. 72.8800)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
+          <input id="testLatInput" type="number" step="any" placeholder="Customer Lat (e.g. 13.0692)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
+          <input id="testLngInput" type="number" step="any" placeholder="Customer Lng (e.g. 74.9960)" style="width:200px;padding:8px;border:1px solid #bfdbfe;border-radius:6px;">
           <button type="button" id="runLocationTestBtn" class="secondary" style="padding:8px 16px;font-size:12px;">Check Range</button>
           <span id="testLocationResult" style="font-size:12px;font-weight:700;"></span>
         </div>
