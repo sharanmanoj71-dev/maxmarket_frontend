@@ -677,53 +677,111 @@ function renderProducts() {
   `).join('') || '<div class="empty-state">No products found.</div>';
 }
 
+async function compressImageIfNeeded(file) {
+  if (!file || !file.type?.startsWith('image/') || file.size <= 700 * 1024 || file.type === 'image/svg+xml') {
+    return file;
+  }
+  return new Promise(resolve => {
+    const img = new Image();
+    const objUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const maxDim = 1200;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        canvas.toBlob(blob => {
+          URL.revokeObjectURL(objUrl);
+          if (blob && blob.size < file.size) {
+            resolve(new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }));
+          } else {
+            resolve(file);
+          }
+        }, 'image/jpeg', 0.82);
+      } catch {
+        URL.revokeObjectURL(objUrl);
+        resolve(file);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(file); };
+    img.src = objUrl;
+  });
+}
+
+async function uploadImageFile(file) {
+  const ready = await compressImageIfNeeded(file);
+  const fd = new FormData();
+  fd.append('file', ready);
+  const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+  return up.url;
+}
+
 // Add Product
 $('addProductBtn').onclick = async () => {
   const name = $('productName').value.trim();
   const category_id = $('productCategory').value;
   const vendor_id = (isVendorView && currentVendorShop) ? currentVendorShop.id : $('productVendor').value;
-  const price = $('price').value;
+  const priceRaw = $('price').value;
 
-  if (!name || !category_id || !vendor_id || !price) {
-    return msg('productMsg', 'Product name, category, and price are required.');
+  if (!name || !category_id || !vendor_id || priceRaw === '') {
+    return msg('productMsg', 'Product name, category, vendor, and price are required.');
   }
 
-  let image_url = selectedGoogleImageUrl || null;
-  const file = $('productImage').files[0] || $('productCamera').files[0];
-  if (file) {
-    const fd = new FormData();
-    fd.append('file', file);
-    try {
-      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
-      image_url = up.url;
-    } catch (err) {
-      return msg('productMsg', 'Image upload failed: ' + err.message);
-    }
-  }
-
-  const payload = {
-    name,
-    category_id,
-    vendor_id,
-    subcategory: $('subcategory').value.trim(),
-    description: $('productDescription').value.trim(),
-    price: Number(price || 0),
-    stock_quantity: Number($('stock').value || 10),
-    unit: $('unit').value,
-    image_url: image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
-    status: 'active'
-  };
+  const btn = $('addProductBtn');
+  btn.disabled = true;
+  btn.textContent = 'Uploading & Saving…';
 
   try {
+    let image_url = selectedGoogleImageUrl || null;
+    const file = $('productImage').files[0] || $('productCamera').files[0];
+    if (file) {
+      try {
+        image_url = await uploadImageFile(file);
+      } catch (err) {
+        return msg('productMsg', 'Image upload failed: ' + err.message);
+      }
+    }
+
+    const catObj = categories.find(c => String(c.id) === String(category_id));
+    const venObj = (isVendorView && currentVendorShop) ? currentVendorShop : vendors.find(v => String(v.id) === String(vendor_id));
+    const stockRaw = $('stock').value;
+    const payload = {
+      name,
+      category_id,
+      category_name: catObj?.name || '',
+      vendor_id,
+      vendor_name: venObj?.name || '',
+      subcategory: $('subcategory').value.trim(),
+      description: $('productDescription').value.trim(),
+      price: Math.max(0, Number(priceRaw || 0)),
+      stock_quantity: stockRaw === '' ? 10 : Math.max(0, Math.round(Number(stockRaw))),
+      unit: $('unit').value,
+      image_url: image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
+      status: 'active'
+    };
+
     await window.mmApiFetch('/products', { method: 'POST', body: payload });
     msg('productMsg', 'Product saved to catalog.', true);
-    ['productName', 'subcategory', 'price', 'stock', 'productDescription', 'productImage', 'productCamera'].forEach(id => $(id).value = '');
+    ['productName', 'subcategory', 'price', 'stock', 'productDescription', 'productImage', 'productCamera'].forEach(id => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
     selectedGoogleImageUrl = '';
-    showSelectedProductImage('');
+    if (typeof showSelectedProductImage === 'function') showSelectedProductImage('');
     await loadAll();
     showPage('home');
   } catch (err) {
     msg('productMsg', 'Product save failed: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Upload & Save Product to Catalog';
   }
 };
 
@@ -779,11 +837,8 @@ window.saveProduct = async id => {
   let image_url = p.image_url;
   const file = $('ep_image').files[0];
   if (file) {
-    const fd = new FormData();
-    fd.append('file', file);
     try {
-      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
-      image_url = up.url;
+      image_url = await uploadImageFile(file);
     } catch (err) {
       return alert('Image upload failed: ' + err.message);
     }
@@ -797,8 +852,8 @@ window.saveProduct = async id => {
         category_id: $('ep_category').value,
         vendor_id: isVendorView ? currentVendorShop.id : ($('ep_vendor')?.value || p.vendor_id),
         subcategory: $('ep_sub').value.trim(),
-        price: Number($('ep_price').value || 0),
-        stock_quantity: Number($('ep_stock').value || 0),
+        price: Math.max(0, Number($('ep_price').value || 0)),
+        stock_quantity: Math.max(0, Math.round(Number($('ep_stock').value || 0))),
         unit: $('ep_unit').value,
         description: $('ep_desc').value.trim(),
         image_url: image_url

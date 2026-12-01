@@ -2064,11 +2064,24 @@ def handle_products():
     if not user or user["role"] not in ["admin", "vendor"]:
         return jsonify({"error": "Admin or Vendor role required"}), 403
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
-    category_id = data.get("category_id")
-    vendor_id = data.get("vendor_id")
-    price = float(data.get("price") or 0.0)
+    category_id = (data.get("category_id") or "").strip()
+    vendor_id = (data.get("vendor_id") or "").strip()
+
+    try:
+        raw_price = data.get("price")
+        price = float(raw_price) if raw_price not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid numeric price."}), 400
+    if price < 0:
+        return jsonify({"error": "Product price cannot be negative."}), 400
+
+    try:
+        raw_stock = data.get("stock_quantity")
+        stock_quantity = 10 if raw_stock in (None, "") else max(0, int(round(float(raw_stock))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid stock quantity."}), 400
 
     # If vendor is creating product, auto-assign their own vendor_id
     if user["role"] == "vendor" and user.get("vendor"):
@@ -2077,24 +2090,59 @@ def handle_products():
     if not name or not category_id or not vendor_id:
         return jsonify({"error": "Product name, category, and vendor are required"}), 400
 
+    # Validate foreign keys (and reconcile newly-approved shops/categories across serverless instances)
+    cat_row = db.execute("SELECT id FROM categories WHERE id = ?", (category_id,)).fetchone()
+    if not cat_row and data.get("category_name"):
+        cat_name = str(data.get("category_name")).strip()
+        by_name = db.execute("SELECT id FROM categories WHERE lower(name) = lower(?)", (cat_name,)).fetchone()
+        if by_name:
+            category_id = by_name["id"]
+            cat_row = by_name
+        elif cat_name:
+            db.execute(
+                "INSERT OR IGNORE INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)",
+                (category_id, cat_name, f"{cat_name} products", "📦")
+            )
+            cat_row = db.execute("SELECT id FROM categories WHERE id = ?", (category_id,)).fetchone()
+    if not cat_row:
+        return jsonify({"error": "Selected category not found. Please refresh and choose a valid category."}), 400
+
+    ven_row = db.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not ven_row and data.get("vendor_name"):
+        ven_name = str(data.get("vendor_name")).strip()
+        if ven_name:
+            db.execute("""
+                INSERT OR IGNORE INTO vendors (id, owner_user_id, name, owner_name, email, city, status)
+                VALUES (?, ?, ?, ?, ?, 'Moodbidri, Mangaluru', 'active')
+            """, (vendor_id, user.get("uid"), ven_name, user.get("full_name") or ven_name, user.get("email") or ""))
+            ven_row = db.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not ven_row:
+        return jsonify({"error": "Selected vendor shop not found. Please refresh the portal and try again."}), 400
+
     prod_id = "prod-" + str(uuid.uuid4())[:8]
-    db.execute("""
-        INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        prod_id,
-        vendor_id,
-        category_id,
-        name,
-        data.get("subcategory", ""),
-        data.get("description", ""),
-        price,
-        int(data.get("stock_quantity") or 10),
-        data.get("unit", "piece"),
-        data.get("image_url", ""),
-        data.get("status", "active")
-    ))
-    db.commit()
+    try:
+        db.execute("""
+            INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            prod_id,
+            vendor_id,
+            category_id,
+            name,
+            (data.get("subcategory") or "").strip(),
+            (data.get("description") or "").strip(),
+            price,
+            stock_quantity,
+            (data.get("unit") or "piece").strip() or "piece",
+            data.get("image_url") or "",
+            data.get("status") or ("out_of_stock" if stock_quantity == 0 else "active")
+        ))
+        db.commit()
+    except sqlite3.IntegrityError as ie:
+        return jsonify({"error": f"Could not save product due to invalid reference: {ie}"}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Could not save product: {exc}"}), 500
+
     return jsonify({"message": "Product created successfully", "id": prod_id}), 201
 
 @app.route("/api/products/<id>", methods=["GET", "PUT", "DELETE"])
@@ -2138,35 +2186,47 @@ def handle_single_product(id):
         return jsonify({"message": "Product deleted successfully"})
 
     # PUT
-    data = request.get_json() or {}
-    db.execute("""
-        UPDATE products
-        SET name = coalesce(?, name),
-            category_id = coalesce(?, category_id),
-            vendor_id = coalesce(?, vendor_id),
-            subcategory = coalesce(?, subcategory),
-            description = coalesce(?, description),
-            price = coalesce(?, price),
-            stock_quantity = coalesce(?, stock_quantity),
-            unit = coalesce(?, unit),
-            image_url = coalesce(?, image_url),
-            status = coalesce(?, status),
-            updated_at = datetime('now')
-        WHERE id = ?
-    """, (
-        data.get("name"),
-        data.get("category_id"),
-        row["vendor_id"] if user["role"] == "vendor" else data.get("vendor_id"),
-        data.get("subcategory"),
-        data.get("description"),
-        float(data["price"]) if "price" in data and data["price"] is not None else None,
-        int(data["stock_quantity"]) if "stock_quantity" in data and data["stock_quantity"] is not None else None,
-        data.get("unit"),
-        data.get("image_url"),
-        data.get("status"),
-        id
-    ))
-    db.commit()
+    data = request.get_json(silent=True) or {}
+    try:
+        price_val = float(data["price"]) if data.get("price") not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid numeric price."}), 400
+    try:
+        stock_val = max(0, int(round(float(data["stock_quantity"])))) if data.get("stock_quantity") not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid stock quantity."}), 400
+
+    try:
+        db.execute("""
+            UPDATE products
+            SET name = coalesce(?, name),
+                category_id = coalesce(?, category_id),
+                vendor_id = coalesce(?, vendor_id),
+                subcategory = coalesce(?, subcategory),
+                description = coalesce(?, description),
+                price = coalesce(?, price),
+                stock_quantity = coalesce(?, stock_quantity),
+                unit = coalesce(?, unit),
+                image_url = coalesce(?, image_url),
+                status = coalesce(?, status),
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (
+            data.get("name"),
+            data.get("category_id") or None,
+            row["vendor_id"] if user["role"] == "vendor" else (data.get("vendor_id") or None),
+            data.get("subcategory"),
+            data.get("description"),
+            price_val,
+            stock_val,
+            data.get("unit"),
+            data.get("image_url"),
+            data.get("status"),
+            id
+        ))
+        db.commit()
+    except sqlite3.IntegrityError as ie:
+        return jsonify({"error": f"Invalid category or vendor reference: {ie}"}), 400
     return jsonify({"message": "Product updated successfully"})
 
 # --- Product Reviews & Ratings ---
@@ -3093,11 +3153,29 @@ def upload_file():
     if ext not in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"]:
         ext = ".jpg"
 
+    raw_bytes = file.read()
+    if not raw_bytes:
+        return jsonify({"error": "Uploaded file is empty"}), 400
+
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
     filename = f"{uuid.uuid4().hex[:16]}{ext}"
     filepath = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(filepath)
+    with open(filepath, "wb") as f:
+        f.write(raw_bytes)
 
-    url = f"/uploads/{filename}"
+    if IS_VERCEL and len(raw_bytes) <= 1_500_000:
+        mime_map = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".svg": "image/svg+xml"
+        }
+        mime = mime_map.get(ext, "image/jpeg")
+        url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+    else:
+        url = f"/uploads/{filename}"
     return jsonify({"url": url, "filename": filename, "message": "File uploaded successfully"}), 201
 
 @app.route("/uploads/<path:filename>")
