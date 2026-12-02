@@ -109,7 +109,8 @@ order_payload = {
         }
     ]
 }
-res_order = client.post("/api/orders", json=order_payload)
+assert client.post("/api/orders", json=order_payload).status_code == 401, "Guest order should require sign-in"
+res_order = client.post("/api/orders", headers=headers, json=order_payload)
 assert res_order.status_code == 201, f"Order placement failed: {res_order.data}"
 order_result = res_order.get_json()
 order_id = order_result["order_id"]
@@ -254,7 +255,7 @@ try:
         "delivery_city": "Mumbai",
         "items": [{"id": order_item["id"], "quantity": 1}]
     }
-    res_receipt = client.post("/api/orders", json=receipt_payload)
+    res_receipt = client.post("/api/orders", headers=headers, json=receipt_payload)
     assert res_receipt.status_code == 201, f"Order receipt test failed: {res_receipt.data}"
     rec_data = res_receipt.get_json()
     assert rec_data["confirmation_email_sent"] is True

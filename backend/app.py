@@ -2386,6 +2386,10 @@ def validate_coupon_endpoint():
 def handle_orders():
     db = get_db()
     if request.method == "POST":
+        user = get_current_user_from_request()
+        if not user:
+            return jsonify({"error": "Please sign in to place a Cash on Delivery order."}), 401
+
         data = request.get_json() or {}
         customer_name = (data.get("customer_name") or data.get("name") or "").strip()
         customer_phone = (data.get("customer_phone") or data.get("phone") or "").strip()

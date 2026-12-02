@@ -238,6 +238,14 @@
       if ($('#checkoutGpsStatus')) $('#checkoutGpsStatus').textContent = 'Delivering in Moodbidri & Mangaluru (25 km COD zone). Optional: verify exact GPS.';
       $('#checkoutClearGpsBtn')?.classList.add('hidden');
     }
+
+    const placeBtn = $('#placeOrderBtn');
+    if (!firebaseUser) {
+      showCheckoutError('Please sign in to your account to place a Cash on Delivery order.');
+      if (placeBtn) placeBtn.innerHTML = 'Sign In to Place COD Order <span>→</span>';
+    } else if (placeBtn) {
+      placeBtn.innerHTML = 'Confirm Order — Pay Cash on Delivery <span>→</span>';
+    }
   }
 
   async function loadAvailableCouponChips() {
@@ -1305,6 +1313,13 @@
   $('#checkoutForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     showCheckoutError('');
+    if (!firebaseUser) {
+      showCheckoutError('Please sign in to place a Cash on Delivery order.');
+      toast('Please sign in first to place an order.');
+      closeModal('#cartDialog');
+      openModal('#profileDialog');
+      return;
+    }
     if (!cart.length) {
       showCheckoutError('Your cart is empty. Add items first.');
       toast('Your cart is empty. Add items first.');
