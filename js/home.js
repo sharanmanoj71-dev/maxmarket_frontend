@@ -1560,6 +1560,26 @@
     loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
   });
 
+  // Live sync Customer Orders modal when Rider or Admin/Vendor updates delivery status
+  if (typeof BroadcastChannel !== 'undefined') {
+    const custOrderCh = new BroadcastChannel('maxmarket-orders');
+    custOrderCh.onmessage = () => {
+      if ($('#myOrdersDialog')?.open) {
+        loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+      }
+    };
+  }
+  window.addEventListener('storage', e => {
+    if (e.key === 'mm-orders-signal' && $('#myOrdersDialog')?.open) {
+      loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+    }
+  });
+  setInterval(() => {
+    if ($('#myOrdersDialog')?.open && !document.hidden) {
+      loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+    }
+  }, 6000);
+
   // --- Product Preview Modal ---
   function previewProduct(id) {
     const p = products.find(x => String(x.id) === String(id));

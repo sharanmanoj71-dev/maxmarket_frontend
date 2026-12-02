@@ -713,6 +713,10 @@
           body: { order_id: orderId, status: newStatus }
         });
         toast('✓ ' + res.message);
+        if (orderChannel) {
+          try { orderChannel.postMessage({ type: 'order-status-updated', orderId, status: newStatus }); } catch {}
+        }
+        try { localStorage.setItem('mm-orders-signal', String(Date.now())); } catch {}
         loadDeliveryJobs();
       } catch (err) {
         alert(err.message);

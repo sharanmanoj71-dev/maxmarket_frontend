@@ -592,8 +592,13 @@ function renderOrders() {
           </div>
         </div>
         ${o.delivery_partner_name ? `
-          <div style="background:#e0f2fe;color:#0369a1;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">
-            🛵 Delivery Partner Assigned: ${escapeHtml(o.delivery_partner_name)}${o.delivery_partner_phone ? ' (' + escapeHtml(o.delivery_partner_phone) + ')' : ''}
+          <div style="background:#e0f2fe;color:#0369a1;padding:8px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <span>🛵 Delivery Partner: ${escapeHtml(o.delivery_partner_name)}${o.delivery_partner_phone ? ' (' + escapeHtml(o.delivery_partner_phone) + ')' : ''}</span>
+            <span style="font-weight:600;color:#0c4a6e;">
+              ${o.accepted_at ? `Accepted: ${escapeHtml(o.accepted_at.slice(5, 16))}` : ''}
+              ${o.picked_up_at ? ` · Picked Up: ${escapeHtml(o.picked_up_at.slice(5, 16))}` : ''}
+              ${o.delivered_at ? ` · Delivered: ${escapeHtml(o.delivered_at.slice(5, 16))}` : ''}
+            </span>
           </div>
         ` : ''}
 
@@ -1481,6 +1486,11 @@ if (typeof BroadcastChannel !== 'undefined') {
 window.addEventListener('storage', e => {
   if (e.key === 'mm-orders-signal' && $('appView') && !$('appView').classList.contains('hidden')) loadAll();
 });
+setInterval(() => {
+  if ($('appView') && !$('appView').classList.contains('hidden') && currentTab === 'orders' && !document.hidden) {
+    loadAll();
+  }
+}, 8000);
 
 // Run
 init();
