@@ -2907,9 +2907,29 @@ def approve_delivery_partner_request(id):
         ))
     db.commit()
 
+    approval_email_sent = False
+    if email and "@" in email:
+        body = (
+            f"Hi {req_row['full_name']},\n\n"
+            f"Congratulations! Your Delivery Partner application on {WHATSAPP_SENDER_NAME} has been VERIFIED & APPROVED by the Administrator.\n\n"
+            f"Registered Rider Email (Login ID): {email}\n"
+            f"Vehicle: {req_row['vehicle_type']} ({req_row['vehicle_number']})\n"
+            f"Service Area: {req_row['area']}, {req_row['city']}\n\n"
+            f"You can now sign in at the Delivery Partner Portal (https://maxmarketfrontend.vercel.app/delivery.html) using your approved email ({email}) and start accepting Cash on Delivery jobs!\n\n"
+            f"— {WHATSAPP_SENDER_NAME} Team"
+        )
+        ok, err = _send_smtp_email(email, f"{WHATSAPP_SENDER_NAME} — Delivery Partner Access Approved!", body)
+        approval_email_sent = ok
+        if ok:
+            print(f"[RIDER EMAIL] Approval email sent to {email}", flush=True)
+        else:
+            print(f"[RIDER EMAIL] Not sent to {email}: {err}", flush=True)
+
     return jsonify({
-        "message": f"Access granted! {req_row['full_name']} can now sign in to the Delivery Partner Portal.",
-        "status": "approved"
+        "message": f"Access granted! {req_row['full_name']} ({email}) can now sign in to the Delivery Partner Portal." + (" Approval email sent." if approval_email_sent else ""),
+        "status": "approved",
+        "email": email,
+        "approval_email_sent": approval_email_sent
     })
 
 @app.route("/api/delivery-partner/requests/<id>/reject", methods=["POST"])
