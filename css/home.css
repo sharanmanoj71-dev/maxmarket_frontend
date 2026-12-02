@@ -1031,3 +1031,63 @@
 .secondary.full:hover {
   background: #eaf0f7;
 }
+
+/* --- Online Payment (UPI) & Payment Status Badges --- */
+.pay-method-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pay-method-opt {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 0 !important;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+}
+.pay-method-opt:hover {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+.pay-method-opt input[type="radio"] {
+  width: auto !important;
+  margin: 0 !important;
+  accent-color: #0b3d91;
+}
+.pay-method-opt span {
+  display: flex;
+  flex-direction: column;
+}
+.pay-method-opt b {
+  font-size: 13px;
+  color: var(--ink);
+}
+.pay-method-opt small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.upi-qr-panel {
+  background: #f8fafc;
+  border: 1px solid #dbe4ef;
+  border-radius: 10px;
+  padding: 12px;
+  margin-top: 8px;
+}
+.pay-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+.pay-awaiting { background: #f1f5f9; color: #475569; }
+.pay-pending { background: #fef0c7; color: #b54708; }
+.pay-paid { background: #d1fadf; color: #027a48; }
+.pay-rejected { background: #fee4e2; color: #b42318; }

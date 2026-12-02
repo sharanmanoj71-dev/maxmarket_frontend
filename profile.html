@@ -425,11 +425,14 @@
 
           const ordersBox = $('#profileRecentOrders');
           if (!ordersRes.length) {
-            ordersBox.textContent = 'No COD orders placed yet.';
+            ordersBox.textContent = 'No orders placed yet.';
           } else {
             ordersBox.innerHTML = ordersRes.slice(0, 4).map(o => `
-              <div style="padding:8px 0;border-bottom:1px solid #edf0f4;display:flex;justify-content:space-between;">
-                <div><b>${o.id}</b><br><small>${o.order_status}</small></div>
+              <div style="padding:8px 0;border-bottom:1px solid #edf0f4;display:flex;justify-content:space-between;gap:10px;">
+                <div>
+                  <b>${o.id}</b> · <small>${o.payment_method || 'Cash on Delivery (COD)'}</small><br>
+                  <small>Order: <b>${o.order_status}</b> · Payment: <b>${o.payment_status || 'Pending'}</b></small>
+                </div>
                 <b>₹${Number(o.total_amount || 0).toFixed(2)}</b>
               </div>
             `).join('');

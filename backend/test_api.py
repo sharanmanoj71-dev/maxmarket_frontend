@@ -210,15 +210,29 @@ prev_smtp_user = app_module.SMTP_USER
 prev_smtp_pass = app_module.SMTP_PASS
 prev_meta_id = app_module.META_WA_PHONE_NUMBER_ID
 prev_twilio_sid = app_module.TWILIO_SID
+prev_fast2sms = app_module.FAST2SMS_API_KEY
 
 app_module.OTP_CONSOLE_FALLBACK = False
 app_module.SMTP_USER = None
 app_module.SMTP_PASS = None
 app_module.META_WA_PHONE_NUMBER_ID = None
 app_module.TWILIO_SID = None
+app_module.FAST2SMS_API_KEY = None
 res_unconfigured = client.post("/api/auth/request-otp", json={"email": "unconfigured@example.com", "phone": "9876501235", "purpose": "signup"})
 assert res_unconfigured.status_code == 503, f"Expected 503 when OTP provider is unconfigured, got {res_unconfigured.status_code}"
 assert "demo_otp" not in (res_unconfigured.get_json() or {})
+
+# Verify multi-channel delivery (Email + SMS simultaneously)
+orig_email_otp = app_module._send_email_otp
+orig_sms_otp = app_module._send_sms_otp
+app_module._send_email_otp = lambda e, p, c: ("email_smtp", True, None)
+app_module._send_sms_otp = lambda p, c: ("fast2sms", True, None)
+try:
+    mode, ok, err = app_module._deliver_otp("multi@example.com", "+919876501237", "123456")
+    assert ok is True and mode == "email+sms" and err is None, f"Expected email+sms, got {mode}"
+finally:
+    app_module._send_email_otp = orig_email_otp
+    app_module._send_sms_otp = orig_sms_otp
 
 app_module.OTP_CONSOLE_FALLBACK = True
 res_console = client.post("/api/auth/request-otp", json={"email": "console@example.com", "phone": "9876501236", "purpose": "signup"})
@@ -234,7 +248,8 @@ app_module.SMTP_USER = prev_smtp_user
 app_module.SMTP_PASS = prev_smtp_pass
 app_module.META_WA_PHONE_NUMBER_ID = prev_meta_id
 app_module.TWILIO_SID = prev_twilio_sid
-print("✓ Phone OTP Generation, Email/Console Delivery & Security Binding: Passed")
+app_module.FAST2SMS_API_KEY = prev_fast2sms
+print("✓ Phone OTP Generation, Multi-Channel Delivery & Security Binding: Passed")
 
 # 14. Order Confirmation Email Receipt on Checkout
 sent_receipts = []
@@ -266,6 +281,124 @@ try:
 finally:
     app_module._send_smtp_email = orig_smtp_send
 
+# 15. Complete Online Payment (UPI) Workflow, Approvals & Security
+import io
+PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+
+vendor_login = client.post("/api/auth/login-vendor", json={"vendor_id": order_item["vendor_id"]})
+assert vendor_login.status_code == 200, f"Vendor login failed: {vendor_login.data}"
+vendor_token = vendor_login.get_json()["token"]
+vendor_headers = {"Authorization": f"Bearer {vendor_token}"}
+
+# Reject invalid QR format
+res_bad_qr = client.post(
+    "/api/vendor/upi-qr",
+    headers=vendor_headers,
+    data={"upi_id": "shop@okicici", "qr_image": (io.BytesIO(b"not-a-png"), "qr.txt")},
+    content_type="multipart/form-data"
+)
+assert res_bad_qr.status_code == 400
+
+# Upload valid QR PNG
+res_qr_up = client.post(
+    "/api/vendor/upi-qr",
+    headers=vendor_headers,
+    data={"upi_id": "shop@okicici", "qr_image": (io.BytesIO(PNG_BYTES), "shop-qr.png")},
+    content_type="multipart/form-data"
+)
+assert res_qr_up.status_code == 200, f"QR upload failed: {res_qr_up.data}"
+qr_url = res_qr_up.get_json()["vendor"]["upi_qr_url"]
+
+# Unapproved QR is hidden from public/checkout
+assert client.get(qr_url).status_code == 403
+prev_unapproved = client.post("/api/checkout/upi-preview", json={"items": [{"id": order_item["id"], "quantity": 1}]})
+assert prev_unapproved.get_json()["eligible"] is False
+
+# Vendor cannot self-approve QR
+assert client.post(f"/api/admin/upi-qrs/{order_item['vendor_id']}/approve", headers=vendor_headers).status_code == 403
+
+# Admin approves QR
+res_qr_app = client.post(f"/api/admin/upi-qrs/{order_item['vendor_id']}/approve", headers=headers)
+assert res_qr_app.status_code == 200
+assert client.get(qr_url).status_code == 200
+prev_approved = client.post("/api/checkout/upi-preview", json={"items": [{"id": order_item["id"], "quantity": 1}]})
+assert prev_approved.get_json()["eligible"] is True
+
+# Place UPI order
+upi_order_payload = {
+    "customer_name": "Ananya Pai",
+    "customer_email": "ananya@example.com",
+    "customer_phone": "+91 98450 11223",
+    "delivery_address": "Vidyagiri Main Rd, Moodbidri",
+    "delivery_area": "Vidyagiri",
+    "delivery_city": "Moodbidri, Mangaluru",
+    "payment_method": "Online Payment (UPI)",
+    "items": [{"id": order_item["id"], "quantity": 1}]
+}
+res_upi_ord = client.post("/api/orders", json=upi_order_payload)
+assert res_upi_ord.status_code == 201, f"UPI order creation failed: {res_upi_ord.data}"
+upi_ord = res_upi_ord.get_json()
+assert upi_ord["payment_status"] == "Awaiting Payment" and upi_ord["is_static_qr"] is True
+assert "upi://pay?" in upi_ord["upi_uri"]
+upi_order_id = upi_ord["order_id"]
+
+# Order cannot be confirmed before Admin verifies payment
+assert client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Confirmed"}).status_code == 400
+
+# Customer submits payment proof
+res_pay = client.post(
+    "/api/payments/submit",
+    data={"order_id": upi_order_id, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "pay.png")},
+    content_type="multipart/form-data"
+)
+assert res_pay.status_code == 201, f"Payment proof submit failed: {res_pay.data}"
+pay_id = res_pay.get_json()["payment_id"]
+screenshot_url = res_pay.get_json()["screenshot_url"]
+
+# Screenshot protected from unauthenticated & vendor access; visible to Admin
+assert client.get(screenshot_url).status_code == 401
+assert client.get(screenshot_url, headers=vendor_headers).status_code == 403
+assert client.get(screenshot_url, headers=headers).status_code == 200
+
+# Vendor cannot confirm payment; Admin confirms payment
+assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=vendor_headers).status_code == 403
+res_confirm = client.post(f"/api/admin/payments/{pay_id}/confirm", headers=headers)
+assert res_confirm.status_code == 200 and res_confirm.get_json()["payment_status"] == "PAID"
+
+# Duplicate confirmation blocked
+assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=headers).status_code == 409
+
+# Vendor can now move paid order to Packed/Out for Delivery without overwriting UPI payment_status
+res_pack = client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Out for Delivery"})
+assert res_pack.status_code == 200 and res_pack.get_json()["payment_status"] == "Paid"
+
+# Rejection & resubmission + duplicate UTR prevention
+res_upi_ord2 = client.post("/api/orders", json=upi_order_payload)
+upi_order_id2 = res_upi_ord2.get_json()["order_id"]
+assert client.post(
+    "/api/payments/submit",
+    data={"order_id": upi_order_id2, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "dup.png")},
+    content_type="multipart/form-data"
+).status_code == 409
+
+res_pay2 = client.post(
+    "/api/payments/submit",
+    data={"order_id": upi_order_id2, "transaction_id": "UTR1122334455", "screenshot": (io.BytesIO(PNG_BYTES), "pay2.png")},
+    content_type="multipart/form-data"
+)
+assert res_pay2.status_code == 201
+pay_id2 = res_pay2.get_json()["payment_id"]
+assert client.post(f"/api/admin/payments/{pay_id2}/reject", headers=headers, json={"rejection_reason": "Amount mismatch"}).status_code == 200
+
+# Resubmit after rejection works
+res_resub = client.post(
+    "/api/payments/submit",
+    data={"order_id": upi_order_id2, "transaction_id": "UTR1122334466", "screenshot": (io.BytesIO(PNG_BYTES), "pay3.png")},
+    content_type="multipart/form-data"
+)
+assert res_resub.status_code == 201
+print(f"✓ Online UPI QR Approval, Proof Submission, Admin Verification & Security: Passed ({upi_order_id}, {upi_order_id2})")
+
 print("==================================================")
-print("  ALL 14 TESTS PASSED PERFECTLY!")
+print("  ALL 15 TESTS PASSED PERFECTLY!")
 print("==================================================")

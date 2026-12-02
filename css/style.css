@@ -114,3 +114,32 @@
   width: auto;
   margin: 0;
 }
+.upi-settings-card {
+  margin-top: 24px;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid #dbe4ef;
+  background: #f8fafc;
+}
+.qr-thumb {
+  width: 160px;
+  height: 160px;
+  object-fit: contain;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #fff;
+  padding: 6px;
+}
+.pay-badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 14px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+.pay-awaiting { background: #f1f5f9; color: #475569; }
+.pay-pending { background: #fef0c7; color: #b54708; }
+.pay-paid { background: #d1fadf; color: #027a48; }
+.pay-rejected { background: #fee4e2; color: #b42318; }

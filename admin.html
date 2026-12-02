@@ -85,9 +85,15 @@
         🛵 Rider Requests <span class="badge-count" id="tabRiderReqBadge">0</span>
       </button>
       <button class="tab-btn" id="tabOrdersBtn" onclick="switchTab('orders')">
-        💵 COD Orders <span class="badge-count" id="tabOrderBadge">0</span>
+        📦 Orders <span class="badge-count" id="tabOrderBadge">0</span>
       </button>
-      <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop Profile</button>
+      <button class="tab-btn" id="tabQrapprovalBtn" onclick="switchTab('qrapproval')">
+        📲 Vendor QR Approval <span class="badge-count" id="tabQrBadge">0</span>
+      </button>
+      <button class="tab-btn" id="tabPaymentsBtn" onclick="switchTab('payments')">
+        💳 Online Payment Verification <span class="badge-count" id="tabPaymentBadge">0</span>
+      </button>
+      <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop &amp; UPI Settings</button>
       <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
       <button class="tab-btn" id="tabCouponsBtn" onclick="switchTab('coupons')">🎟️ Promo Coupons</button>
       <button class="tab-btn" id="tabGeofenceBtn" onclick="switchTab('geofence')">📍 Delivery Geofence & Range</button>
@@ -203,6 +209,78 @@
         <button id="saveMyShopBtn" type="button">Save Shop Details</button>
       </div>
       <p id="myShopMsg" class="msg"></p>
+
+      <!-- UPI Payment Settings (Vendor Only) -->
+      <div class="upi-settings-card" id="vendorUpiSettingsBox">
+        <div class="row" style="margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0 0 4px;">📲 UPI Payment Settings</h3>
+            <p class="muted" style="margin:0;font-size:13px;">Upload your shop's UPI QR code (PNG, JPG, or JPEG, max 5 MB). Admin approval is required before customers can pay via UPI.</p>
+          </div>
+          <span id="myShopQrStatusBadge" class="pay-badge pay-awaiting">Not Uploaded</span>
+        </div>
+        <div id="myShopQrRejectionReason" class="hidden" style="background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:12px;"></div>
+        <div class="edit-grid" style="align-items:end;">
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;">Shop UPI ID (optional, enables UPI deep link)</label>
+            <input id="myShopUpiIdInput" placeholder="e.g. greenbasket@okicici">
+          </div>
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;">Upload / Replace UPI QR Image (PNG, JPG, JPEG) *</label>
+            <input id="myShopQrInput" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg">
+          </div>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+          <button id="uploadUpiQrBtn" type="button">Upload &amp; Request Admin Approval</button>
+          <p id="myShopQrMsg" class="msg" style="margin:0;"></p>
+        </div>
+        <div id="myShopQrPreviewWrap" class="hidden" style="margin-top:14px;">
+          <b style="font-size:12px;color:#475569;display:block;margin-bottom:6px;">Current Uploaded QR Code:</b>
+          <img id="myShopQrPreviewImg" class="qr-thumb" alt="Vendor UPI QR Code">
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: Vendor QR Approval (Admin Only) -->
+    <section class="card hidden" id="qrapprovalSection">
+      <div class="row section-head">
+        <div>
+          <h2>Vendor QR Approval</h2>
+          <p class="muted">Inspect submitted vendor UPI QR codes. Only approved QR codes become visible to customers at checkout.</p>
+        </div>
+        <div class="head-actions">
+          <select id="qrApprovalFilter" style="width:auto;margin:0;" onchange="renderQrApprovals()">
+            <option value="">All Statuses</option>
+            <option value="pending" selected>Pending Approval</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+      <div id="qrApprovalBody" style="margin-top:16px;">
+        <p class="muted">Loading vendor QR submissions…</p>
+      </div>
+    </section>
+
+    <!-- TAB: Online Payment Verification (Admin Only) -->
+    <section class="card hidden" id="paymentsSection">
+      <div class="row section-head">
+        <div>
+          <h2>Online Payment Verification</h2>
+          <p class="muted">Independently verify UTR / Transaction IDs against your bank or UPI records before confirming payment.</p>
+        </div>
+        <div class="head-actions">
+          <select id="paymentStatusFilter" style="width:auto;margin:0;" onchange="renderPaymentVerifications()">
+            <option value="">All Submissions</option>
+            <option value="PENDING VERIFICATION" selected>Pending Verification</option>
+            <option value="PAID">Paid</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+        </div>
+      </div>
+      <div id="paymentsVerifyBody" style="margin-top:16px;">
+        <p class="muted">Loading payment submissions…</p>
+      </div>
     </section>
 
     <!-- TAB 5: Categories Section (Admin Only) -->

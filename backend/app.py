@@ -64,10 +64,15 @@ META_WA_TEMPLATE_NAME = os.getenv("META_WA_TEMPLATE_NAME")
 META_WA_TEMPLATE_LANG = os.getenv("META_WA_TEMPLATE_LANG", "en_US")
 META_WA_API_VERSION = os.getenv("META_WA_API_VERSION", "v21.0")
 
-# Twilio WhatsApp Business Sender (alternative provider)
+# Twilio SMS / WhatsApp Business Sender (alternative provider)
 TWILIO_SID = os.getenv("TWILIO_SID") or os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_TOKEN = os.getenv("TWILIO_TOKEN") or os.getenv("TWILIO_AUTH_TOKEN")
-TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM") or f"whatsapp:{WHATSAPP_SENDER_PHONE}"
+TWILIO_SMS_FROM = os.getenv("TWILIO_SMS_FROM") or os.getenv("TWILIO_PHONE_FROM")
+TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM")
+
+# Fast2SMS (Indian SMS OTP gateway)
+FAST2SMS_API_KEY = os.getenv("FAST2SMS_API_KEY")
+FAST2SMS_ROUTE = os.getenv("FAST2SMS_ROUTE", "q")
 
 
 def _normalize_phone(raw_phone):
@@ -254,7 +259,7 @@ def _send_whatsapp_otp(to_phone, code):
             print(f"[META WHATSAPP] Request failed: {e}")
             return "meta_whatsapp", False, f"WhatsApp delivery error: {e}"
 
-    if TWILIO_SID and TWILIO_TOKEN:
+    if TWILIO_SID and TWILIO_TOKEN and TWILIO_WHATSAPP_FROM:
         wa_from = TWILIO_WHATSAPP_FROM if TWILIO_WHATSAPP_FROM.startswith("whatsapp:") else f"whatsapp:{TWILIO_WHATSAPP_FROM}"
         try:
             res = requests.post(
@@ -268,13 +273,13 @@ def _send_whatsapp_otp(to_phone, code):
                 timeout=10,
             )
             if 200 <= res.status_code < 300:
-                print(f"[TWILIO WHATSAPP] Sent OTP from {wa_from} to {to_phone}")
+                print(f"[TWILIO WHATSAPP] Sent OTP from {wa_from} to {to_phone}", flush=True)
                 return "twilio_whatsapp", True, None
             err_detail = res.json().get("message", res.text)
-            print(f"[TWILIO WHATSAPP] Error {res.status_code}: {err_detail}")
+            print(f"[TWILIO WHATSAPP] Error {res.status_code}: {err_detail}", flush=True)
             return "twilio_whatsapp", False, f"WhatsApp delivery failed: {err_detail}"
         except Exception as e:
-            print(f"[TWILIO WHATSAPP] Request failed: {e}")
+            print(f"[TWILIO WHATSAPP] Request failed: {e}", flush=True)
             return "twilio_whatsapp", False, f"WhatsApp delivery error: {e}"
 
     return "unconfigured", False, (
@@ -282,19 +287,97 @@ def _send_whatsapp_otp(to_phone, code):
     )
 
 
+def _send_sms_otp(to_phone, code):
+    """Send 6-digit OTP via Twilio SMS or Fast2SMS when configured."""
+    sms_text = f"{WHATSAPP_SENDER_NAME}: Your verification OTP is {code}. Valid for 5 minutes."
+
+    if TWILIO_SID and TWILIO_TOKEN and TWILIO_SMS_FROM:
+        try:
+            res = requests.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_SID}/Messages.json",
+                auth=(TWILIO_SID, TWILIO_TOKEN),
+                data={"From": TWILIO_SMS_FROM, "To": to_phone, "Body": sms_text},
+                timeout=10,
+            )
+            if 200 <= res.status_code < 300:
+                print(f"[TWILIO SMS] Sent OTP to {to_phone}", flush=True)
+                return "twilio_sms", True, None
+            err_detail = res.json().get("message", res.text)
+            print(f"[TWILIO SMS] Error {res.status_code}: {err_detail}", flush=True)
+            return "twilio_sms", False, f"SMS delivery failed: {err_detail}"
+        except Exception as e:
+            print(f"[TWILIO SMS] Request failed: {e}", flush=True)
+            return "twilio_sms", False, f"SMS delivery error: {e}"
+
+    if FAST2SMS_API_KEY and to_phone.startswith("+91") and len(to_phone) == 13:
+        local_10 = to_phone[3:]
+        payload = {"route": FAST2SMS_ROUTE, "numbers": local_10}
+        if FAST2SMS_ROUTE == "otp":
+            payload["variables_values"] = code
+        else:
+            payload["message"] = sms_text
+        try:
+            res = requests.post(
+                "https://www.fast2sms.com/dev/bulkV2",
+                headers={"authorization": FAST2SMS_API_KEY},
+                data=payload,
+                timeout=10,
+            )
+            body = res.json() if res.headers.get("content-type", "").startswith("application/json") else {}
+            if 200 <= res.status_code < 300 and body.get("return") is not False:
+                print(f"[FAST2SMS] Sent OTP to {to_phone}", flush=True)
+                return "fast2sms", True, None
+            err_detail = body.get("message") or res.text
+            print(f"[FAST2SMS] Error {res.status_code}: {err_detail}", flush=True)
+            return "fast2sms", False, f"SMS delivery failed: {err_detail}"
+        except Exception as e:
+            print(f"[FAST2SMS] Request failed: {e}", flush=True)
+            return "fast2sms", False, f"SMS delivery error: {e}"
+
+    return None
+
+
 def _deliver_otp(to_email, to_phone, code):
-    """Deliver OTP via Gmail SMTP first, then WhatsApp Business API if configured, then optional server console."""
+    """Deliver OTP across all configured channels (Email, SMS, and/or WhatsApp)."""
+    channels_sent = []
+    errors = []
+
     email_res = _send_email_otp(to_email, to_phone, code)
     if email_res is not None:
-        return email_res
-    if (META_WA_PHONE_NUMBER_ID and META_WA_ACCESS_TOKEN) or (TWILIO_SID and TWILIO_TOKEN):
-        return _send_whatsapp_otp(to_phone, code)
+        _, ok, err = email_res
+        if ok:
+            channels_sent.append("email")
+        elif err:
+            errors.append(err)
+
+    sms_res = _send_sms_otp(to_phone, code)
+    if sms_res is not None:
+        _, ok, err = sms_res
+        if ok:
+            channels_sent.append("sms")
+        elif err:
+            errors.append(err)
+
+    if (META_WA_PHONE_NUMBER_ID and META_WA_ACCESS_TOKEN) or (TWILIO_SID and TWILIO_TOKEN and TWILIO_WHATSAPP_FROM):
+        _, ok, err = _send_whatsapp_otp(to_phone, code)
+        if ok:
+            channels_sent.append("whatsapp")
+        elif err:
+            errors.append(err)
+
+    if channels_sent:
+        return "+".join(channels_sent), True, None
+
     if OTP_CONSOLE_FALLBACK:
         print(f"[OTP SERVER LOG] Email: {to_email} | Phone: {to_phone} | Code: {code} (valid 5 min)", flush=True)
         return "server_console", True, None
+
+    if errors:
+        return "failed", False, " | ".join(errors)
+
     return "unconfigured", False, (
-        "Email OTP is not configured yet. Add SMTP_USER and SMTP_PASS (Gmail App Password) to .env, "
-        "or set OTP_CONSOLE_FALLBACK=true in .env for local terminal-only OTP testing."
+        "OTP delivery is not configured yet. Add SMTP_USER/SMTP_PASS for email, "
+        "FAST2SMS_API_KEY or TWILIO_SID/TWILIO_TOKEN/TWILIO_SMS_FROM for SMS, or META_WA_* for WhatsApp."
     )
 
 try:
@@ -493,12 +576,49 @@ def init_db():
         "ALTER TABLE orders ADD COLUMN delivery_longitude REAL",
         "ALTER TABLE orders ADD COLUMN coupon_code TEXT",
         "ALTER TABLE orders ADD COLUMN discount_amount REAL DEFAULT 0.0",
-        "ALTER TABLE orders ADD COLUMN subtotal_amount REAL DEFAULT 0.0"
+        "ALTER TABLE orders ADD COLUMN subtotal_amount REAL DEFAULT 0.0",
+        "ALTER TABLE orders ADD COLUMN vendor_id TEXT",
+        "ALTER TABLE orders ADD COLUMN payment_verified INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE vendors ADD COLUMN upi_id TEXT",
+        "ALTER TABLE vendors ADD COLUMN upi_qr_url TEXT",
+        "ALTER TABLE vendors ADD COLUMN qr_approval_status TEXT NOT NULL DEFAULT 'none'",
+        "ALTER TABLE vendors ADD COLUMN qr_rejection_reason TEXT",
+        "ALTER TABLE vendors ADD COLUMN qr_submitted_at TEXT",
+        "ALTER TABLE vendors ADD COLUMN qr_reviewed_by TEXT",
+        "ALTER TABLE vendors ADD COLUMN qr_reviewed_at TEXT"
     ]:
         try:
             cursor.execute(col_sql)
         except Exception:
             pass
+
+    # Online UPI Payments Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS payments (
+            id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL,
+            customer_id TEXT,
+            vendor_id TEXT,
+            amount REAL NOT NULL DEFAULT 0.0,
+            payment_method TEXT NOT NULL DEFAULT 'Online Payment (UPI)',
+            transaction_id TEXT NOT NULL,
+            screenshot_url TEXT NOT NULL,
+            payment_status TEXT NOT NULL DEFAULT 'PENDING VERIFICATION',
+            submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+            verified_by TEXT,
+            verified_at TEXT,
+            rejection_reason TEXT,
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+        )
+    """)
+    try:
+        cursor.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_tx_active
+            ON payments(upper(transaction_id))
+            WHERE payment_status != 'REJECTED'
+        """)
+    except Exception:
+        pass
 
     # Delivery Partner Access Requests Table (Requires Admin Approval before joining)
     cursor.execute("""
@@ -1378,16 +1498,23 @@ def request_otp():
     )
     db.commit()
 
-    if delivery_mode == "email_smtp":
-        msg_text = f"6-digit OTP sent to {email} for phone {norm_phone}."
-    elif delivery_mode == "server_console":
+    channels = delivery_mode.split("+") if delivery_mode else []
+    if delivery_mode == "server_console":
         msg_text = "OTP generated (check your local server terminal log)."
     else:
-        msg_text = f"OTP sent on WhatsApp from {WHATSAPP_SENDER_NAME} ({WHATSAPP_SENDER_PHONE}) to {norm_phone}."
+        targets = []
+        if "email" in channels:
+            targets.append(f"email ({email})")
+        if "sms" in channels:
+            targets.append(f"SMS ({norm_phone})")
+        if "whatsapp" in channels:
+            targets.append(f"WhatsApp ({norm_phone})")
+        msg_text = f"6-digit OTP sent to {' & '.join(targets)}." if targets else f"6-digit OTP sent for {norm_phone}."
 
     return jsonify({
         "msg": msg_text,
         "phone": norm_phone,
+        "channels": channels,
         "expires_in": OTP_TTL_SECONDS,
         "cooldown": OTP_RESEND_COOLDOWN_SECONDS,
         "delivery_mode": delivery_mode
@@ -1823,6 +1950,11 @@ def vendor_my_shop():
             if matching_items:
                 o["items"] = matching_items
                 o["vendor_subtotal"] = sum(i.get("subtotal", i.get("price", 0) * i.get("quantity", 1)) for i in matching_items)
+                pay_row = db.execute(
+                    "SELECT id, transaction_id, payment_status, submitted_at, verified_at, rejection_reason FROM payments WHERE order_id = ? ORDER BY submitted_at DESC LIMIT 1",
+                    (o["id"],)
+                ).fetchone()
+                o["latest_payment"] = dict(pay_row) if pay_row else None
                 vendor_orders.append(o)
 
         return jsonify({
@@ -1858,6 +1990,181 @@ def vendor_my_shop():
     ))
     db.commit()
     return jsonify({"message": "Your shop profile has been updated!"})
+
+
+# --- UPI QR Upload & Admin Approval ---
+ALLOWED_UPI_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
+MAX_UPI_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _save_validated_image(file_storage, subdir):
+    """Validate PNG/JPG/JPEG format, magic bytes, and size (<= 5 MB), then save to UPLOAD_FOLDER/subdir."""
+    if not file_storage or not file_storage.filename:
+        return None, "No image file provided."
+    ext = os.path.splitext(file_storage.filename)[1].lower()
+    if ext not in ALLOWED_UPI_IMAGE_EXTS:
+        return None, "Unsupported format. Allowed formats: PNG, JPG, JPEG."
+    file_storage.stream.seek(0, os.SEEK_END)
+    size = file_storage.stream.tell()
+    file_storage.stream.seek(0)
+    if size <= 0:
+        return None, "Uploaded image file is empty."
+    if size > MAX_UPI_IMAGE_BYTES:
+        return None, "Image size exceeds 5 MB limit."
+    header = file_storage.stream.read(12)
+    file_storage.stream.seek(0)
+    is_png = header.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpeg = header.startswith(b"\xff\xd8\xff")
+    if ext == ".png" and not is_png:
+        return None, "Invalid PNG image file."
+    if ext in (".jpg", ".jpeg") and not is_jpeg:
+        return None, "Invalid JPEG image file."
+
+    target_dir = os.path.join(UPLOAD_FOLDER, subdir)
+    os.makedirs(target_dir, exist_ok=True)
+    filename = f"{uuid.uuid4().hex[:16]}{ext}"
+    filepath = os.path.join(target_dir, filename)
+    file_storage.save(filepath)
+    return filename, None
+
+
+def _build_upi_uri(upi_id, payee_name, amount, order_id):
+    if not upi_id:
+        return None
+    return (
+        f"upi://pay?pa={quote_plus(upi_id.strip())}"
+        f"&pn={quote_plus((payee_name or 'MAXMARKET').strip())}"
+        f"&am={float(amount):.2f}&cu=INR"
+        f"&tn={quote_plus('Order ' + str(order_id))}"
+    )
+
+
+@app.route("/api/vendor/upi-qr", methods=["POST"])
+def vendor_upload_upi_qr():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    db = get_db()
+    vendor_row = db.execute(
+        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
+        (user["uid"], user["email"])
+    ).fetchone()
+    if not vendor_row:
+        return jsonify({"error": "Active vendor shop required."}), 403
+
+    upi_id = (request.form.get("upi_id") or "").strip()
+    if upi_id and "@" not in upi_id:
+        return jsonify({"error": "Please enter a valid UPI ID (e.g. shopname@okicici)."}), 400
+
+    qr_file = request.files.get("qr_image")
+    if not qr_file or not qr_file.filename:
+        return jsonify({"error": "Please select a UPI QR image (PNG, JPG, or JPEG)."}), 400
+
+    filename, err = _save_validated_image(qr_file, "qrs")
+    if err:
+        return jsonify({"error": err}), 400
+
+    qr_url = f"/api/vendors/{vendor_row['id']}/qr-image/{filename}"
+    db.execute("""
+        UPDATE vendors
+        SET upi_qr_url = ?,
+            upi_id = COALESCE(NULLIF(?, ''), upi_id),
+            qr_approval_status = 'pending',
+            qr_rejection_reason = NULL,
+            qr_submitted_at = datetime('now'),
+            qr_reviewed_by = NULL,
+            qr_reviewed_at = NULL,
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (qr_url, upi_id, vendor_row["id"]))
+    db.commit()
+    updated = dict(db.execute("SELECT * FROM vendors WHERE id = ?", (vendor_row["id"],)).fetchone())
+    return jsonify({
+        "message": "UPI QR uploaded and submitted for Admin approval.",
+        "vendor": updated
+    }), 200
+
+
+@app.route("/api/vendors/<vendor_id>/qr-image/<filename>", methods=["GET"])
+def serve_vendor_qr_image(vendor_id, filename):
+    db = get_db()
+    v = db.execute("SELECT * FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not v:
+        return jsonify({"error": "Vendor not found"}), 404
+    expected_url = f"/api/vendors/{vendor_id}/qr-image/{filename}"
+    if v["upi_qr_url"] != expected_url:
+        return jsonify({"error": "QR image not found"}), 404
+    if v["qr_approval_status"] != "approved":
+        user = get_current_user_from_request()
+        is_owner = bool(user and (v["owner_user_id"] == user["uid"] or (v["email"] and v["email"].lower() == user["email"])))
+        is_admin = bool(user and user["role"] == "admin")
+        if not (is_owner or is_admin):
+            return jsonify({"error": "QR code is pending admin approval."}), 403
+    return send_from_directory(os.path.join(UPLOAD_FOLDER, "qrs"), filename)
+
+
+@app.route("/api/admin/upi-qrs", methods=["GET"])
+def admin_list_upi_qrs():
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    rows = get_db().execute("""
+        SELECT id, name, owner_name, email, phone, upi_id, upi_qr_url,
+               qr_approval_status, qr_rejection_reason, qr_submitted_at, qr_reviewed_at
+        FROM vendors
+        WHERE upi_qr_url IS NOT NULL OR qr_approval_status != 'none'
+        ORDER BY CASE qr_approval_status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END,
+                 qr_submitted_at DESC
+    """).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/admin/upi-qrs/<vendor_id>/approve", methods=["POST"])
+def admin_approve_upi_qr(vendor_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    db = get_db()
+    v = db.execute("SELECT id, name, upi_qr_url FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not v or not v["upi_qr_url"]:
+        return jsonify({"error": "Vendor QR submission not found."}), 404
+    db.execute("""
+        UPDATE vendors
+        SET qr_approval_status = 'approved',
+            qr_rejection_reason = NULL,
+            qr_reviewed_by = ?,
+            qr_reviewed_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (user["uid"], vendor_id))
+    db.commit()
+    return jsonify({"message": f"UPI QR approved for {v['name']}.", "qr_approval_status": "approved"})
+
+
+@app.route("/api/admin/upi-qrs/<vendor_id>/reject", methods=["POST"])
+def admin_reject_upi_qr(vendor_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    data = request.get_json() or {}
+    reason = (data.get("reason") or data.get("rejection_reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "Please provide a rejection reason."}), 400
+    db = get_db()
+    v = db.execute("SELECT id, name FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not v:
+        return jsonify({"error": "Vendor not found."}), 404
+    db.execute("""
+        UPDATE vendors
+        SET qr_approval_status = 'rejected',
+            qr_rejection_reason = ?,
+            qr_reviewed_by = ?,
+            qr_reviewed_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (reason, user["uid"], vendor_id))
+    db.commit()
+    return jsonify({"message": f"UPI QR rejected for {v['name']}.", "qr_approval_status": "rejected", "rejection_reason": reason})
 
 # --- Vendor Requests (Shop Enablement Workflow) ---
 @app.route("/api/vendor-requests/status", methods=["GET"])
@@ -2420,7 +2727,27 @@ def handle_orders():
             discount_amount = disc
         final_total = round(max(0.0, subtotal_amount - discount_amount), 2)
 
-        order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
+        raw_method = (data.get("payment_method") or "Cash on Delivery (COD)").strip()
+        is_upi = raw_method.lower() in ("online payment (upi)", "upi", "online", "online_upi")
+        payment_method = "Online Payment (UPI)" if is_upi else "Cash on Delivery (COD)"
+        vendor_ids = list(dict.fromkeys(i["vendor_id"] for i in verified_items if i.get("vendor_id")))
+        primary_vendor_id = vendor_ids[0] if len(vendor_ids) == 1 else None
+
+        upi_vendor = None
+        if is_upi:
+            if len(vendor_ids) != 1:
+                return jsonify({
+                    "error": "Online Payment (UPI) supports one shop per order so your payment goes directly to that vendor's QR code. Please order from one shop at a time for UPI, or use Cash on Delivery (COD)."
+                }), 400
+            upi_vendor = db.execute("SELECT * FROM vendors WHERE id = ?", (primary_vendor_id,)).fetchone()
+            if not upi_vendor or upi_vendor["qr_approval_status"] != "approved" or not upi_vendor["upi_qr_url"]:
+                return jsonify({
+                    "error": "This shop does not have an admin-approved UPI QR code yet. Please select Cash on Delivery (COD)."
+                }), 400
+
+        prefix = "UPI-" if is_upi else "COD-"
+        order_id = prefix + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
+        initial_payment_status = "Awaiting Payment" if is_upi else "Pending (COD on arrival)"
 
         db.execute("""
             INSERT INTO orders (
@@ -2428,28 +2755,34 @@ def handle_orders():
                 delivery_address, delivery_area, delivery_city, notes,
                 payment_method, payment_status, order_status,
                 subtotal_amount, discount_amount, coupon_code, total_amount,
-                items_json, delivery_latitude, delivery_longitude
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cash on Delivery (COD)', 'Pending (COD on arrival)', 'Pending', ?, ?, ?, ?, ?, ?, ?)
+                items_json, delivery_latitude, delivery_longitude, vendor_id, payment_verified
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?, ?, 0)
         """, (
             order_id, customer_id, customer_name, customer_email, customer_phone,
             delivery_address, delivery_area, delivery_city, notes,
+            payment_method, initial_payment_status,
             subtotal_amount, discount_amount, coupon_code or None, final_total,
-            json.dumps(verified_items), delivery_lat, delivery_lng
+            json.dumps(verified_items), delivery_lat, delivery_lng, primary_vendor_id
         ))
         db.commit()
 
         confirmation_email_sent = False
-        if customer_email and not app.config.get("TESTING"):
+        if customer_email and not app.config.get("TESTING") and not is_upi:
             confirmation_email_sent = _send_order_confirmation_email(
                 customer_email, order_id, customer_name, customer_phone,
                 delivery_address, delivery_area, delivery_city,
                 verified_items, final_total
             )
 
-        return jsonify({
-            "message": "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival.",
+        resp_payload = {
+            "message": (
+                "Order created. Scan the vendor's UPI QR code and submit your Transaction ID & screenshot."
+                if is_upi
+                else "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival."
+            ),
             "order_id": order_id,
-            "payment_method": "Cash on Delivery (COD)",
+            "payment_method": payment_method,
+            "payment_status": initial_payment_status,
             "subtotal_amount": subtotal_amount,
             "discount_amount": discount_amount,
             "coupon_code": coupon_code or None,
@@ -2458,7 +2791,17 @@ def handle_orders():
             "customer_email": customer_email,
             "confirmation_email_sent": confirmation_email_sent,
             "items": verified_items
-        }), 201
+        }
+        if is_upi and upi_vendor:
+            resp_payload.update({
+                "vendor_id": upi_vendor["id"],
+                "vendor_name": upi_vendor["name"],
+                "upi_qr_url": upi_vendor["upi_qr_url"],
+                "upi_id": upi_vendor["upi_id"] or "",
+                "upi_uri": _build_upi_uri(upi_vendor["upi_id"], upi_vendor["name"], final_total, order_id),
+                "is_static_qr": True,
+            })
+        return jsonify(resp_payload), 201
 
     # GET
     user = get_current_user_from_request()
@@ -2481,6 +2824,11 @@ def handle_orders():
     else:
         rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
 
+    orders_list = _hydrate_orders_with_payments(db, rows, include_qr=False)
+    return jsonify(orders_list)
+
+
+def _hydrate_orders_with_payments(db, rows, include_qr=False):
     orders_list = []
     for r in rows:
         o = dict(r)
@@ -2488,8 +2836,59 @@ def handle_orders():
             o["items"] = json.loads(o["items_json"])
         except Exception:
             o["items"] = []
+        pay_row = db.execute(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY submitted_at DESC LIMIT 1",
+            (o["id"],)
+        ).fetchone()
+        o["latest_payment"] = dict(pay_row) if pay_row else None
+        if include_qr and o.get("payment_method") == "Online Payment (UPI)":
+            v_id = o.get("vendor_id") or (o["items"][0].get("vendor_id") if o["items"] else None)
+            if v_id:
+                v_row = db.execute("SELECT id, name, upi_id, upi_qr_url, qr_approval_status FROM vendors WHERE id = ?", (v_id,)).fetchone()
+                if v_row and v_row["qr_approval_status"] == "approved":
+                    o["vendor_id"] = v_row["id"]
+                    o["vendor_name"] = v_row["name"]
+                    o["upi_qr_url"] = v_row["upi_qr_url"]
+                    o["upi_id"] = v_row["upi_id"] or ""
+                    o["upi_uri"] = _build_upi_uri(v_row["upi_id"], v_row["name"], o["total_amount"], o["id"])
+                    o["is_static_qr"] = True
         orders_list.append(o)
-    return jsonify(orders_list)
+    return orders_list
+
+
+@app.route("/api/checkout/upi-preview", methods=["POST"])
+def checkout_upi_preview():
+    data = request.get_json() or {}
+    items = data.get("items") or []
+    if not items:
+        return jsonify({"eligible": False, "error": "Cart is empty."}), 400
+    db = get_db()
+    vendor_ids = []
+    for item in items:
+        p_id = item.get("product_id") or item.get("id")
+        p_row = db.execute("SELECT vendor_id FROM products WHERE id = ?", (p_id,)).fetchone()
+        if p_row and p_row["vendor_id"] not in vendor_ids:
+            vendor_ids.append(p_row["vendor_id"])
+    if len(vendor_ids) != 1:
+        return jsonify({
+            "eligible": False,
+            "error": "Online Payment (UPI) supports items from one shop per order. Order from one shop at a time for UPI, or use Cash on Delivery (COD)."
+        }), 200
+    v = db.execute("SELECT id, name, upi_id, upi_qr_url, qr_approval_status FROM vendors WHERE id = ?", (vendor_ids[0],)).fetchone()
+    if not v or v["qr_approval_status"] != "approved" or not v["upi_qr_url"]:
+        return jsonify({
+            "eligible": False,
+            "vendor_name": v["name"] if v else "Shop",
+            "error": f"{v['name'] if v else 'This shop'} has not enabled an admin-approved UPI QR code yet. Please use Cash on Delivery (COD)."
+        }), 200
+    return jsonify({
+        "eligible": True,
+        "vendor_id": v["id"],
+        "vendor_name": v["name"],
+        "upi_qr_url": v["upi_qr_url"],
+        "upi_id": v["upi_id"] or ""
+    }), 200
+
 
 @app.route("/api/orders/my", methods=["GET"])
 def customer_orders():
@@ -2502,7 +2901,7 @@ def customer_orders():
         rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (order_id_param,)).fetchall()
     elif phone:
         # Allow searching by phone or Order ID in the lookup box
-        if phone.upper().startswith(("COD-", "ORD-")):
+        if phone.upper().startswith(("COD-", "ORD-", "UPI-")):
             rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (phone.upper(),)).fetchall()
         else:
             rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
@@ -2511,15 +2910,7 @@ def customer_orders():
     else:
         return jsonify([])
 
-    orders_list = []
-    for r in rows:
-        o = dict(r)
-        try:
-            o["items"] = json.loads(o["items_json"])
-        except Exception:
-            o["items"] = []
-        orders_list.append(o)
-    return jsonify(orders_list)
+    return jsonify(_hydrate_orders_with_payments(db, rows, include_qr=True))
 
 @app.route("/api/orders/<id>/status", methods=["PUT"])
 def update_order_status(id):
@@ -2533,13 +2924,23 @@ def update_order_status(id):
     if new_status not in allowed:
         return jsonify({"error": f"Invalid status. Allowed: {allowed}"}), 400
 
-    payment_status = "Pending (COD on arrival)"
-    if new_status == "Delivered":
-        payment_status = "Paid (Cash collected)"
-    elif new_status == "Cancelled":
-        payment_status = "Cancelled"
-
     db = get_db()
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (id,)).fetchone()
+    if not order_row:
+        return jsonify({"error": "Order not found"}), 404
+
+    is_upi = order_row["payment_method"] == "Online Payment (UPI)"
+    if is_upi:
+        if new_status in ("Confirmed", "Packed", "Out for Delivery", "Delivered") and order_row["payment_status"] != "Paid":
+            return jsonify({"error": "Online UPI payment must be verified (Paid) by Admin before processing or delivering this order."}), 400
+        payment_status = order_row["payment_status"]
+    else:
+        payment_status = "Pending (COD on arrival)"
+        if new_status == "Delivered":
+            payment_status = "Paid (Cash collected)"
+        elif new_status == "Cancelled":
+            payment_status = "Cancelled"
+
     if new_status == "Out for Delivery":
         db.execute("""
             UPDATE orders
@@ -2560,6 +2961,219 @@ def update_order_status(id):
         """, (new_status, payment_status, id))
     db.commit()
     return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
+
+
+# ==================== ONLINE UPI PAYMENT SUBMISSION & ADMIN VERIFICATION ====================
+@app.route("/api/payments/submit", methods=["POST"])
+def submit_upi_payment():
+    user = get_current_user_from_request()
+    order_id = (request.form.get("order_id") or "").strip().upper()
+    transaction_id = (request.form.get("transaction_id") or "").strip().upper()
+    screenshot_file = request.files.get("screenshot")
+
+    if not order_id:
+        return jsonify({"error": "Order ID is required."}), 400
+    if not transaction_id or len(transaction_id) < 6 or len(transaction_id) > 40 or not all(c.isalnum() or c in "-_" for c in transaction_id):
+        return jsonify({"error": "Please enter a valid Transaction ID / UTR Number (6–40 alphanumeric characters)."}), 400
+
+    db = get_db()
+    order_row = db.execute("SELECT * FROM orders WHERE upper(id) = ?", (order_id,)).fetchone()
+    if not order_row:
+        return jsonify({"error": "Order not found."}), 404
+
+    if order_row["customer_id"]:
+        if not user or (user["uid"] != order_row["customer_id"] and user["email"] != (order_row["customer_email"] or "").lower() and user["role"] != "admin"):
+            return jsonify({"error": "Unauthorized to submit payment for this order."}), 403
+
+    if order_row["payment_method"] != "Online Payment (UPI)":
+        return jsonify({"error": "Payment proof submission is only for Online Payment (UPI) orders."}), 400
+    if order_row["payment_status"] == "Paid":
+        return jsonify({"error": "This order is already marked as Paid."}), 409
+    if order_row["payment_status"] == "Pending Verification":
+        return jsonify({"error": "A payment proof is already pending admin verification for this order."}), 409
+
+    dup_tx = db.execute(
+        "SELECT id, order_id FROM payments WHERE upper(transaction_id) = ? AND payment_status != 'REJECTED'",
+        (transaction_id,)
+    ).fetchone()
+    if dup_tx:
+        return jsonify({"error": f"Duplicate Transaction ID: {transaction_id} has already been submitted."}), 409
+
+    filename, err = _save_validated_image(screenshot_file, "screenshots")
+    if err:
+        return jsonify({"error": err}), 400
+
+    payment_id = "PAY-" + str(uuid.uuid4())[:10].upper()
+    screenshot_url = f"/api/payments/screenshot/{filename}"
+    db.execute("""
+        INSERT INTO payments (
+            id, order_id, customer_id, vendor_id, amount, payment_method,
+            transaction_id, screenshot_url, payment_status
+        ) VALUES (?, ?, ?, ?, ?, 'Online Payment (UPI)', ?, ?, 'PENDING VERIFICATION')
+    """, (
+        payment_id,
+        order_row["id"],
+        order_row["customer_id"] or (user["uid"] if user else None),
+        order_row["vendor_id"],
+        order_row["total_amount"],
+        transaction_id,
+        screenshot_url
+    ))
+    db.execute("""
+        UPDATE orders
+        SET payment_status = 'Pending Verification', updated_at = datetime('now')
+        WHERE id = ?
+    """, (order_row["id"],))
+    db.commit()
+
+    return jsonify({
+        "message": "Payment proof submitted! Status is now Pending Verification.",
+        "payment_id": payment_id,
+        "order_id": order_row["id"],
+        "transaction_id": transaction_id,
+        "payment_status": "PENDING VERIFICATION",
+        "order_payment_status": "Pending Verification",
+        "screenshot_url": screenshot_url
+    }), 201
+
+
+@app.route("/api/payments/screenshot/<filename>", methods=["GET"])
+def serve_payment_screenshot(filename):
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Authentication required to view payment screenshots."}), 401
+    expected_url = f"/api/payments/screenshot/{filename}"
+    db = get_db()
+    pay_row = db.execute("""
+        SELECT p.customer_id, o.customer_email
+        FROM payments p
+        JOIN orders o ON p.order_id = o.id
+        WHERE p.screenshot_url = ?
+    """, (expected_url,)).fetchone()
+    if not pay_row:
+        return jsonify({"error": "Screenshot not found."}), 404
+    is_owner = (
+        (pay_row["customer_id"] and pay_row["customer_id"] == user["uid"])
+        or (pay_row["customer_email"] and pay_row["customer_email"].lower() == user["email"])
+    )
+    if user["role"] != "admin" and not is_owner:
+        return jsonify({"error": "Forbidden: You are not authorized to view this screenshot."}), 403
+    return send_from_directory(os.path.join(UPLOAD_FOLDER, "screenshots"), filename)
+
+
+@app.route("/api/admin/payments", methods=["GET"])
+def admin_list_payments():
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    rows = get_db().execute("""
+        SELECT p.*, o.customer_name, o.customer_email, o.customer_phone, o.order_status,
+               o.delivery_address, v.name as vendor_name
+        FROM payments p
+        JOIN orders o ON p.order_id = o.id
+        LEFT JOIN vendors v ON p.vendor_id = v.id
+        ORDER BY CASE p.payment_status WHEN 'PENDING VERIFICATION' THEN 0 WHEN 'REJECTED' THEN 1 ELSE 2 END,
+                 p.submitted_at DESC
+    """).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/admin/payments/<payment_id>/confirm", methods=["POST"])
+def admin_confirm_payment(payment_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    db = get_db()
+    pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    if not pay:
+        return jsonify({"error": "Payment record not found."}), 404
+    if pay["payment_status"] == "PAID":
+        return jsonify({"error": "Payment has already been confirmed."}), 409
+    if pay["payment_status"] != "PENDING VERIFICATION":
+        return jsonify({"error": f"Cannot confirm payment in status '{pay['payment_status']}'."}), 400
+
+    db.execute("""
+        UPDATE payments
+        SET payment_status = 'PAID',
+            verified_by = ?,
+            verified_at = datetime('now'),
+            rejection_reason = NULL
+        WHERE id = ?
+    """, (user["uid"], payment_id))
+    db.execute("""
+        UPDATE orders
+        SET payment_status = 'Paid',
+            payment_verified = 1,
+            order_status = CASE WHEN order_status = 'Pending' THEN 'Confirmed' ELSE order_status END,
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (pay["order_id"],))
+    db.commit()
+
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
+        _send_smtp_email(
+            order_row["customer_email"],
+            f"{WHATSAPP_SENDER_NAME} — UPI Payment Confirmed ({pay['order_id']})",
+            (
+                f"Hi {order_row['customer_name']},\n\n"
+                f"Your UPI payment of ₹{float(pay['amount']):.2f} (UTR: {pay['transaction_id']}) "
+                f"for Order {pay['order_id']} has been VERIFIED and marked as PAID.\n"
+                f"Your order is now confirmed for processing.\n\n— {WHATSAPP_SENDER_NAME}"
+            )
+        )
+    return jsonify({"message": f"Payment {payment_id} confirmed as PAID.", "order_id": pay["order_id"], "payment_status": "PAID"})
+
+
+@app.route("/api/admin/payments/<payment_id>/reject", methods=["POST"])
+def admin_reject_payment(payment_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    data = request.get_json() or {}
+    reason = (data.get("reason") or data.get("rejection_reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "Please provide a rejection reason."}), 400
+    db = get_db()
+    pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    if not pay:
+        return jsonify({"error": "Payment record not found."}), 404
+    if pay["payment_status"] == "PAID":
+        return jsonify({"error": "Cannot reject a payment that is already PAID."}), 409
+    if pay["payment_status"] != "PENDING VERIFICATION":
+        return jsonify({"error": f"Payment is already '{pay['payment_status']}'."}), 400
+
+    db.execute("""
+        UPDATE payments
+        SET payment_status = 'REJECTED',
+            verified_by = ?,
+            verified_at = datetime('now'),
+            rejection_reason = ?
+        WHERE id = ?
+    """, (user["uid"], reason, payment_id))
+    db.execute("""
+        UPDATE orders
+        SET payment_status = 'Rejected',
+            payment_verified = 0,
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (pay["order_id"],))
+    db.commit()
+
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
+        _send_smtp_email(
+            order_row["customer_email"],
+            f"{WHATSAPP_SENDER_NAME} — UPI Payment Rejected ({pay['order_id']})",
+            (
+                f"Hi {order_row['customer_name']},\n\n"
+                f"Your UPI payment submission (UTR: {pay['transaction_id']}) for Order {pay['order_id']} was rejected.\n"
+                f"Reason: {reason}\n\n"
+                f"Please open 'My Orders' on {WHATSAPP_SENDER_NAME} to resubmit a valid Transaction ID and screenshot.\n\n"
+                f"— {WHATSAPP_SENDER_NAME}"
+            )
+        )
+    return jsonify({"message": f"Payment {payment_id} rejected.", "order_id": pay["order_id"], "payment_status": "REJECTED", "rejection_reason": reason})
 
 # ==================== DELIVERY GEOFENCE & PARTNER ENDPOINTS ====================
 

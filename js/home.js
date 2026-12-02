@@ -162,6 +162,9 @@
         $('#checkoutLngInput').value = currentUserProfile.longitude;
       }
     }
+    if (typeof refreshCheckoutPaymentMethodUI === 'function') {
+      refreshCheckoutPaymentMethodUI();
+    }
   }
 
   async function loadAvailableCouponChips() {
@@ -1112,6 +1115,160 @@
     };
   }
 
+  function getSelectedPaymentMethod() {
+    const checked = document.querySelector('input[name="paymentMethod"]:checked');
+    return checked ? checked.value : 'Cash on Delivery (COD)';
+  }
+
+  async function refreshCheckoutPaymentMethodUI() {
+    const method = getSelectedPaymentMethod();
+    const isUpi = method === 'Online Payment (UPI)';
+    const preview = $('#upiCheckoutPreview');
+    const placeBtn = $('#placeOrderBtn');
+    const footerNote = $('#checkoutFooterNote');
+
+    if (!isUpi) {
+      preview?.classList.add('hidden');
+      if (placeBtn) {
+        placeBtn.disabled = !cart.length;
+        placeBtn.innerHTML = 'Confirm Order — Pay Cash on Delivery <span>→</span>';
+      }
+      if (footerNote) footerNote.textContent = 'You will receive your Order Confirmation immediately.';
+      return;
+    }
+
+    if (placeBtn) {
+      placeBtn.innerHTML = 'Continue to UPI QR Payment <span>→</span>';
+    }
+    if (footerNote) footerNote.textContent = 'Next step: scan the vendor\'s approved UPI QR code and submit your UTR/screenshot.';
+    if (!preview) return;
+    if (!cart.length) {
+      preview.classList.add('hidden');
+      return;
+    }
+
+    preview.classList.remove('hidden');
+    preview.style.background = '#f1f5f9';
+    preview.style.color = '#334155';
+    preview.textContent = 'Checking shop UPI QR availability…';
+
+    try {
+      const res = await window.mmApiFetch('/checkout/upi-preview', {
+        method: 'POST',
+        body: { items: cart }
+      });
+      if (res.eligible) {
+        preview.style.background = '#ecfdf3';
+        preview.style.color = '#067647';
+        preview.style.border = '1px solid #abefc6';
+        preview.innerHTML = `✅ <b>${escapeHtml(res.vendor_name)}</b> has an admin-approved UPI QR ready${res.upi_id ? ` (${escapeHtml(res.upi_id)})` : ''}.`;
+        if (placeBtn) placeBtn.disabled = false;
+      } else {
+        preview.style.background = '#fef2f2';
+        preview.style.color = '#b91c1c';
+        preview.style.border = '1px solid #fecaca';
+        preview.textContent = '⚠️ ' + (res.error || 'Online Payment (UPI) is unavailable for this cart. Please select Cash on Delivery (COD).');
+        if (placeBtn) placeBtn.disabled = true;
+      }
+    } catch (err) {
+      preview.style.background = '#fef2f2';
+      preview.style.color = '#b91c1c';
+      preview.textContent = 'Could not verify UPI QR: ' + err.message;
+    }
+  }
+
+  $$('input[name="paymentMethod"]').forEach(r => {
+    r.addEventListener('change', refreshCheckoutPaymentMethodUI);
+  });
+
+  function openUpiPaymentModal(orderData) {
+    if (!orderData) return;
+    const baseOrigin = (window.MAXMARKET_API_URL || (window.location.origin + '/api')).replace(/\/api\/?$/, '');
+    const qrUrl = (orderData.upi_qr_url || '').startsWith('http')
+      ? orderData.upi_qr_url
+      : (baseOrigin + (orderData.upi_qr_url || ''));
+
+    if ($('#upiOrderIdLabel')) $('#upiOrderIdLabel').textContent = orderData.order_id || orderData.id || '';
+    if ($('#upiOrderAmountLabel')) $('#upiOrderAmountLabel').textContent = money(orderData.total_amount);
+    if ($('#upiVendorNameLabel')) $('#upiVendorNameLabel').textContent = orderData.vendor_name || 'Local Shop';
+    if ($('#upiIdDisplay')) $('#upiIdDisplay').textContent = orderData.upi_id ? `(${orderData.upi_id})` : '';
+    if ($('#upiQrCodeImg')) $('#upiQrCodeImg').src = qrUrl;
+    if ($('#upiOrderNoteCode')) $('#upiOrderNoteCode').textContent = orderData.order_id || orderData.id || '';
+    if ($('#upiProofOrderId')) $('#upiProofOrderId').value = orderData.order_id || orderData.id || '';
+    if ($('#upiTransactionId')) $('#upiTransactionId').value = '';
+    if ($('#upiScreenshotInput')) $('#upiScreenshotInput').value = '';
+    if ($('#upiProofMsg')) {
+      $('#upiProofMsg').textContent = 'Your payment will enter Pending Verification for Admin confirmation.';
+      $('#upiProofMsg').style.color = '';
+    }
+
+    const deepLinkBtn = $('#upiDeepLinkBtn');
+    if (deepLinkBtn) {
+      if (orderData.upi_uri) {
+        deepLinkBtn.href = orderData.upi_uri;
+        deepLinkBtn.classList.remove('hidden');
+      } else {
+        deepLinkBtn.classList.add('hidden');
+        deepLinkBtn.href = '#';
+      }
+    }
+    openModal('#upiPaymentDialog');
+  }
+
+  $('#upiProofForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const orderId = ($('#upiProofOrderId')?.value || '').trim();
+    const txId = ($('#upiTransactionId')?.value || '').trim();
+    const file = $('#upiScreenshotInput')?.files[0];
+    const msgEl = $('#upiProofMsg');
+    const submitBtn = $('#submitUpiProofBtn');
+
+    if (!orderId || !txId || !file) {
+      if (msgEl) { msgEl.textContent = 'Order ID, Transaction ID / UTR, and screenshot are required.'; msgEl.style.color = '#b42318'; }
+      return;
+    }
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (!['png', 'jpg', 'jpeg'].includes(ext)) {
+      if (msgEl) { msgEl.textContent = 'Only PNG, JPG, or JPEG screenshots are allowed.'; msgEl.style.color = '#b42318'; }
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      if (msgEl) { msgEl.textContent = 'Screenshot size must be 5 MB or smaller.'; msgEl.style.color = '#b42318'; }
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append('order_id', orderId);
+    fd.append('transaction_id', txId);
+    fd.append('screenshot', file);
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Submitting Payment Proof…';
+    try {
+      const token = await window.mmGetIdToken();
+      const base = window.MAXMARKET_API_URL || (window.location.origin + '/api');
+      const res = await fetch(base + '/payments/submit', {
+        method: 'POST',
+        headers: token ? { Authorization: 'Bearer ' + token } : {},
+        body: fd
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Payment proof submission failed.');
+
+      closeModal('#upiPaymentDialog');
+      toast('Payment proof submitted! Status: Pending Verification.');
+      openMyOrdersModal();
+    } catch (err) {
+      if (msgEl) {
+        msgEl.textContent = err.message;
+        msgEl.style.color = '#b42318';
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = 'Submit Payment <span>→</span>';
+    }
+  });
+
   $('#checkoutForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     if (!cart.length) {
@@ -1119,9 +1276,11 @@
       return;
     }
 
+    const paymentMethod = getSelectedPaymentMethod();
+    const isUpi = paymentMethod === 'Online Payment (UPI)';
     const placeBtn = $('#placeOrderBtn');
     placeBtn.disabled = true;
-    placeBtn.textContent = 'Placing Cash on Delivery Order…';
+    placeBtn.textContent = isUpi ? 'Creating UPI Order…' : 'Placing Cash on Delivery Order…';
 
     const latVal = parseFloat($('#checkoutLatInput')?.value);
     const lngVal = parseFloat($('#checkoutLngInput')?.value);
@@ -1134,6 +1293,7 @@
       delivery_area: $('#codCustomerArea').value.trim(),
       delivery_city: $('#codCustomerCity').value.trim(),
       notes: $('#codNotes').value.trim(),
+      payment_method: paymentMethod,
       coupon_code: appliedCoupon ? appliedCoupon.code : '',
       delivery_latitude: !isNaN(latVal) ? latVal : (savedLocation.latitude ?? null),
       delivery_longitude: !isNaN(lngVal) ? lngVal : (savedLocation.longitude ?? null),
@@ -1153,31 +1313,36 @@
       updateCartUI();
       closeModal('#cartDialog');
 
-      $('#successOrderId').textContent = res.order_id || 'COD-ORDER';
-      $('#successOrderAmount').textContent = money(res.total_amount);
-      const emailNotice = $('#successEmailNotice');
-      if (emailNotice) {
-        if (res.confirmation_email_sent && res.customer_email) {
-          emailNotice.textContent = '✉ Order confirmation sent to ' + res.customer_email;
-          emailNotice.classList.remove('hidden');
-        } else {
-          emailNotice.textContent = '';
-          emailNotice.classList.add('hidden');
+      if (isUpi) {
+        openUpiPaymentModal(res);
+        toast('Order created! Scan the QR code and submit payment proof.');
+      } else {
+        $('#successOrderId').textContent = res.order_id || 'COD-ORDER';
+        $('#successOrderAmount').textContent = money(res.total_amount);
+        const emailNotice = $('#successEmailNotice');
+        if (emailNotice) {
+          if (res.confirmation_email_sent && res.customer_email) {
+            emailNotice.textContent = '✉ Order confirmation sent to ' + res.customer_email;
+            emailNotice.classList.remove('hidden');
+          } else {
+            emailNotice.textContent = '';
+            emailNotice.classList.add('hidden');
+          }
         }
+        openModal('#orderSuccessDialog');
+        toast(
+          res.confirmation_email_sent
+            ? 'Order confirmed! Confirmation email sent.'
+            : 'Order confirmed! Please keep cash ready upon arrival.'
+        );
       }
-      openModal('#orderSuccessDialog');
-      toast(
-        res.confirmation_email_sent
-          ? 'Order confirmed! Confirmation email sent.'
-          : 'Order confirmed! Please keep cash ready upon arrival.'
-      );
 
       await loadCatalog();
     } catch (err) {
       alert('Order placement failed: ' + err.message);
     } finally {
       placeBtn.disabled = false;
-      placeBtn.innerHTML = 'Confirm Order — Pay Cash on Delivery <span>→</span>';
+      refreshCheckoutPaymentMethodUI();
     }
   });
 
@@ -1231,6 +1396,18 @@
     `;
   }
 
+  function paymentStatusBadgeHtml(status) {
+    const raw = String(status || 'Pending');
+    const up = raw.toUpperCase();
+    let cls = 'pay-awaiting';
+    if (up === 'PAID' || up.includes('CASH COLLECTED')) cls = 'pay-paid';
+    else if (up.includes('PENDING VERIFICATION')) cls = 'pay-pending';
+    else if (up.includes('REJECTED') || up.includes('CANCELLED')) cls = 'pay-rejected';
+    return `<span class="pay-badge ${cls}">${escapeHtml(raw)}</span>`;
+  }
+
+  let loadedCustomerOrders = [];
+
   // --- Customer Orders History & Live Tracking ---
   async function loadCustomerOrders(phone = '') {
     const list = $('#ordersListContainer');
@@ -1241,21 +1418,26 @@
       let endpoint = '/orders/my';
       if (phone) endpoint += `?phone=${encodeURIComponent(phone)}`;
       const orders = await window.mmApiFetch(endpoint);
+      loadedCustomerOrders = orders || [];
 
-      if (!orders.length) {
+      if (!loadedCustomerOrders.length) {
         list.innerHTML = `
           <div style="padding:24px;text-align:center;color:var(--muted);">
             <div style="font-size:28px;margin-bottom:6px;">📦</div>
             <p style="margin:0;">No orders found yet.</p>
-            <small>Search by your phone number or Order ID (e.g. COD-20261201-5510) to track live delivery status.</small>
+            <small>Search by your phone number or Order ID (e.g. COD-20261201-5510 or UPI-...) to track live status.</small>
           </div>
         `;
         return;
       }
 
-      list.innerHTML = orders.map(o => {
+      list.innerHTML = loadedCustomerOrders.map(o => {
         const statusClass = 'order-status-' + (o.order_status || 'pending').toLowerCase().replace(/\s+/g, '_');
         const itemsList = (o.items || []).map(i => `${i.quantity}x ${escapeHtml(i.name)} (${money(i.price)})`).join(', ') || 'Marketplace items';
+        const isUpi = o.payment_method === 'Online Payment (UPI)';
+        const needsProof = isUpi && (o.payment_status === 'Awaiting Payment' || o.payment_status === 'Rejected') && o.upi_qr_url;
+        const rejReason = o.latest_payment?.rejection_reason;
+
         return `
           <div class="order-card">
             <div class="order-head">
@@ -1269,13 +1451,30 @@
             <div style="font-size:12px;margin:4px 0;">
               <b>Delivery to:</b> ${escapeHtml(o.customer_name)} · ${escapeHtml(o.delivery_address)}, ${escapeHtml(o.delivery_area || '')}
             </div>
-            <div class="order-foot">
-              <span><b>Payment:</b> Cash on Delivery${o.coupon_code ? ` · <span style="color:#16a34a;font-weight:700;">🏷️ ${escapeHtml(o.coupon_code)} (-${money(o.discount_amount)})</span>` : ''}</span>
+            <div class="order-foot" style="flex-wrap:wrap;gap:6px;align-items:center;">
+              <span>
+                <b>Payment:</b> ${escapeHtml(o.payment_method || 'Cash on Delivery (COD)')}
+                ${paymentStatusBadgeHtml(o.payment_status)}
+                ${o.latest_payment?.transaction_id ? `<small style="margin-left:6px;">UTR: <b>${escapeHtml(o.latest_payment.transaction_id)}</b></small>` : ''}
+                ${o.coupon_code ? ` · <span style="color:#16a34a;font-weight:700;">🏷️ ${escapeHtml(o.coupon_code)} (-${money(o.discount_amount)})</span>` : ''}
+              </span>
               <span style="font-weight:800;color:var(--dark);font-size:13px;">${money(o.total_amount)}</span>
             </div>
+            ${o.payment_status === 'Rejected' && rejReason ? `<div style="margin-top:6px;padding:6px 9px;background:#fee2e2;color:#991b1b;border-radius:6px;font-size:11px;"><b>Payment Rejected:</b> ${escapeHtml(rejReason)}</div>` : ''}
+            ${needsProof ? `<button type="button" class="primary full" data-submit-upi="${escapeAttr(o.id)}" style="margin-top:8px;padding:9px;font-size:12px;">${o.payment_status === 'Rejected' ? 'Resubmit UPI Payment Proof →' : 'Scan QR & Submit Payment Proof →'}</button>` : ''}
           </div>
         `;
       }).join('');
+
+      list.querySelectorAll('[data-submit-upi]').forEach(btn => {
+        btn.onclick = () => {
+          const ord = loadedCustomerOrders.find(x => x.id === btn.dataset.submitUpi);
+          if (ord) {
+            closeModal('#myOrdersDialog');
+            openUpiPaymentModal({ ...ord, order_id: ord.id });
+          }
+        };
+      });
     } catch (err) {
       list.innerHTML = `<p style="color:#b42318;padding:12px;">Could not load orders: ${escapeHtml(err.message)}</p>`;
     }
