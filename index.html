@@ -185,6 +185,20 @@
   </div>
 </section>
 
+<!-- Delivery Partner (Rider) Call To Action / Open Rider Portal Banner -->
+<section class="vendor-cta" id="riderCtaSection" style="margin-top:20px;background:linear-gradient(135deg, #0b3d91 0%, #102d58 100%);">
+  <div class="cta-icon" id="riderCtaIcon">🛵</div>
+  <div id="riderCtaContent">
+    <span class="eyebrow" id="riderCtaEyebrow">WANT TO DELIVER LOCALLY?</span>
+    <h2 id="riderCtaHeading">Become a Delivery Partner on MAXMARKET.</h2>
+    <p id="riderCtaSub">Deliver <b>Cash on Delivery</b> orders across Moodbidri &amp; Mangaluru. Submit your rider application and start accepting jobs once approved by admin.</p>
+  </div>
+  <div id="riderCtaActions" style="display:flex;gap:10px;flex-wrap:wrap;">
+    <button id="riderRequestBtn" class="primary">Request Rider Access <span>→</span></button>
+    <button id="openRiderPortalBtn" class="primary hidden" style="background:#20a34a;color:#122a16;font-size:14px;padding:15px 26px;">🛵 Open Rider Portal <span>→</span></button>
+  </div>
+</section>
+
 <footer>
   <a class="brand footer-brand" href="#home">
     <img class="brand-logo" src="assets/maxmarket-logo.jpeg" alt="MaxMarket — Shop Local • Support Local • Grow Together">
@@ -415,6 +429,52 @@
     <label>What products do you sell? *<textarea required name="description" rows="3" placeholder="Tell us about the products and categories your shop offers…"></textarea></label>
     <button class="primary full" type="submit" id="submitRequestBtn">Submit Shop Request <span>→</span></button>
     <p class="fineprint" id="requestNote">Your request is sent to the backend admin panel for review and approval.</p>
+  </form>
+</dialog>
+
+<!-- Delivery Partner (Rider) Access Request Dialog -->
+<dialog id="riderRequestDialog" class="modal" style="max-width:540px;">
+  <form id="riderRequestForm">
+    <button type="button" class="close" id="closeRiderRequest">×</button>
+    <span class="eyebrow dark">JOIN AS A DELIVERY PARTNER</span>
+    <h2>Request Rider Access (Moodbidri, Mangaluru)</h2>
+    <p>Submit all required details for administrator verification. Once approved, you can sign in to the Rider Portal and accept COD deliveries.</p>
+    <div class="checkout-grid">
+      <label>Full Name *<input required id="homeRiderName" placeholder="e.g. Kiran Gowda"></label>
+      <label>Phone Number *<input required type="tel" id="homeRiderPhone" placeholder="+91 98450 12345"></label>
+    </div>
+    <label>Email Address (Rider Login ID) *<input required type="email" id="homeRiderEmail" placeholder="rider@example.com"></label>
+    <div class="checkout-grid">
+      <label>Vehicle Type *
+        <select required id="homeRiderVehicleType" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit;">
+          <option value="Two-Wheeler Scooter">Two-Wheeler Scooter</option>
+          <option value="Motorcycle / Bike">Motorcycle / Bike</option>
+          <option value="Electric Two-Wheeler">Electric Two-Wheeler</option>
+          <option value="Auto / Cargo Van">Auto / Cargo Van</option>
+        </select>
+      </label>
+      <label>Vehicle Registration No. *<input required id="homeRiderVehicleNum" placeholder="e.g. KA-19-JK-4821"></label>
+    </div>
+    <div class="checkout-grid">
+      <label>Driving License / Govt ID *<input required id="homeRiderLicense" placeholder="e.g. KA1920220045912"></label>
+      <label>Emergency Contact *<input required id="homeRiderEmergency" placeholder="Name & Phone"></label>
+    </div>
+    <label>Home Street Address *<input required id="homeRiderAddress" placeholder="e.g. Vidyagiri Main Rd, Moodbidri"></label>
+    <div class="checkout-grid">
+      <label>Service Area *<input required id="homeRiderArea" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar"></label>
+      <label>City *<input required id="homeRiderCity" value="Moodbidri, Mangaluru"></label>
+    </div>
+    <label>Shift Availability
+      <select id="homeRiderShift" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit;">
+        <option value="Full Time (9 AM - 9 PM)">Full Time (9 AM - 9 PM)</option>
+        <option value="Morning Shift (8 AM - 2 PM)">Morning Shift (8 AM - 2 PM)</option>
+        <option value="Evening Shift (2 PM - 9 PM)">Evening Shift (2 PM - 9 PM)</option>
+        <option value="Weekends Only">Weekends Only</option>
+      </select>
+    </label>
+    <label>Experience / Notes (optional)<input id="homeRiderNotes" placeholder="Familiarity with Moodbidri & Mangaluru routes…"></label>
+    <button class="primary full" type="submit" id="submitHomeRiderBtn">Submit Rider Request <span>→</span></button>
+    <p class="fineprint" id="homeRiderRequestNote">Admin reviews your details before granting access to delivery.html.</p>
   </form>
 </dialog>
 

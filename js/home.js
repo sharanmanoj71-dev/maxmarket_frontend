@@ -17,6 +17,7 @@
   let firebaseUser = null;
   let currentUserProfile = null;
   let vendorStatusData = null;
+  let riderStatusData = null;
   let area = localStorage.getItem('mm-area') || 'Moodbidri, Mangaluru';
   let liked = JSON.parse(localStorage.getItem('mm-wishlist') || '[]').map(String);
   let cart = JSON.parse(localStorage.getItem('mm-cart') || '[]');
@@ -316,6 +317,62 @@
         statusEl.textContent = '❌ ' + err.message;
       }
       renderCartModal();
+    }
+  }
+
+  // --- Rider Status & Delivery Portal Integration (Mirrors Vendor Flow) ---
+  async function checkRiderStatus() {
+    const email = currentUserProfile?.email || firebaseUser?.email || localStorage.getItem('mm-rider-email') || '';
+    if (!email) return;
+    try {
+      const res = await window.mmApiFetch(`/delivery-partner/request/status?email=${encodeURIComponent(email)}`);
+      riderStatusData = res;
+      updateRiderUI();
+    } catch (err) {
+      console.warn('Rider status check:', err.message);
+    }
+  }
+
+  function updateRiderUI() {
+    const isApproved = (currentUserProfile?.role === 'delivery_partner' || riderStatusData?.status === 'approved');
+    const isPending = (!isApproved && riderStatusData?.status === 'pending');
+    const isRejected = (!isApproved && riderStatusData?.status === 'rejected');
+
+    const reqBtn = $('#riderRequestBtn');
+    const openBtn = $('#openRiderPortalBtn');
+    const eyebrow = $('#riderCtaEyebrow');
+    const heading = $('#riderCtaHeading');
+    const sub = $('#riderCtaSub');
+
+    if (isApproved) {
+      const riderName = riderStatusData?.partner?.full_name || currentUserProfile?.full_name || 'Delivery Partner';
+      if (eyebrow) eyebrow.textContent = 'RIDER ACCESS GRANTED!';
+      if (heading) heading.innerHTML = `Welcome, <em>${escapeHtml(riderName)}</em>`;
+      if (sub) sub.innerHTML = `Your Delivery Partner account is approved for Moodbidri &amp; Mangaluru. Open the Rider Portal to claim <b>Cash on Delivery</b> jobs.`;
+      if (reqBtn) reqBtn.classList.add('hidden');
+      if (openBtn) {
+        openBtn.classList.remove('hidden');
+        openBtn.onclick = () => { location.href = '/delivery.html'; };
+      }
+    } else if (isPending) {
+      if (eyebrow) eyebrow.textContent = 'RIDER APPLICATION UNDER REVIEW';
+      if (heading) heading.textContent = 'Your Delivery Partner request is pending.';
+      if (sub) sub.textContent = 'Admin is reviewing your vehicle and license details. Once approved, you can sign in to the Rider Portal.';
+      if (reqBtn) {
+        reqBtn.textContent = '⏳ Pending Admin Approval';
+        reqBtn.disabled = true;
+      }
+      if (openBtn) openBtn.classList.add('hidden');
+    } else if (isRejected) {
+      if (eyebrow) eyebrow.textContent = 'RIDER APPLICATION STATUS';
+      if (heading) heading.textContent = 'Your previous rider request was declined.';
+      if (sub) sub.textContent = 'You can update your details and submit a new Delivery Partner access request.';
+      if (reqBtn) {
+        reqBtn.disabled = false;
+        reqBtn.innerHTML = 'Re-submit Rider Request <span>→</span>';
+        reqBtn.classList.remove('hidden');
+      }
+      if (openBtn) openBtn.classList.add('hidden');
     }
   }
 
@@ -1135,6 +1192,62 @@
     } finally {
       btn.disabled = false;
       btn.innerHTML = 'Submit Shop Request <span>→</span>';
+    }
+  });
+
+  // --- Delivery Partner (Rider) Access Request Dialog ---
+  $('#riderRequestBtn')?.addEventListener('click', () => {
+    if (firebaseUser?.email && $('#homeRiderEmail') && !$('#homeRiderEmail').value) {
+      $('#homeRiderEmail').value = firebaseUser.email;
+    }
+    if (currentUserProfile?.full_name && $('#homeRiderName') && !$('#homeRiderName').value) {
+      $('#homeRiderName').value = currentUserProfile.full_name;
+    }
+    if (currentUserProfile?.phone && $('#homeRiderPhone') && !$('#homeRiderPhone').value) {
+      $('#homeRiderPhone').value = currentUserProfile.phone;
+    }
+    openModal('#riderRequestDialog');
+  });
+  $('#closeRiderRequest')?.addEventListener('click', () => closeModal('#riderRequestDialog'));
+  $('#openRiderPortalBtn')?.addEventListener('click', () => { location.href = '/delivery.html'; });
+
+  $('#riderRequestForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('#submitHomeRiderBtn');
+    btn.disabled = true;
+    btn.textContent = 'Submitting Rider Request…';
+
+    const payload = {
+      full_name: $('#homeRiderName').value.trim(),
+      phone: $('#homeRiderPhone').value.trim(),
+      email: $('#homeRiderEmail').value.trim(),
+      vehicle_type: $('#homeRiderVehicleType').value,
+      vehicle_number: $('#homeRiderVehicleNum').value.trim(),
+      license_number: $('#homeRiderLicense').value.trim(),
+      emergency_contact: $('#homeRiderEmergency').value.trim(),
+      address: $('#homeRiderAddress').value.trim(),
+      area: $('#homeRiderArea').value.trim(),
+      city: $('#homeRiderCity').value.trim() || 'Moodbidri, Mangaluru',
+      availability: $('#homeRiderShift').value,
+      notes: $('#homeRiderNotes').value.trim()
+    };
+
+    try {
+      const res = await window.mmApiFetch('/delivery-partner/request', {
+        method: 'POST',
+        body: payload
+      });
+      if (payload.email) localStorage.setItem('mm-rider-email', payload.email);
+      $('#riderRequestForm').reset();
+      if ($('#homeRiderCity')) $('#homeRiderCity').value = 'Moodbidri, Mangaluru';
+      closeModal('#riderRequestDialog');
+      toast(res.message || 'Rider access request submitted for admin approval!');
+      await checkRiderStatus();
+    } catch (err) {
+      alert('Could not submit rider request: ' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = 'Submit Rider Request <span>→</span>';
     }
   });
 
@@ -2859,6 +2972,7 @@
   initWishlistAndCompare();
   loadCatalog();
   checkVendorStatus();
+  checkRiderStatus();
 
   // Initialize AI Integrations
   renderRecentlyViewedShelf();
