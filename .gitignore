@@ -8,3 +8,8 @@ env/
 
 .vercel
 .env*
+.wwebjs_auth/
+.wwebjs_cache/
+whatsapp-service/node_modules/
+whatsapp-service/.wwebjs_auth/
+whatsapp-service/.wwebjs_cache/

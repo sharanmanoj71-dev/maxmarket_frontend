@@ -11,6 +11,7 @@ import base64
 import sqlite3
 import datetime
 import math
+import threading
 from urllib.parse import quote_plus
 from flask import Flask, request, jsonify, send_from_directory, g
 from flask_cors import CORS
@@ -56,6 +57,9 @@ OTP_CONSOLE_FALLBACK = os.getenv("OTP_CONSOLE_FALLBACK", "").strip().lower() in 
 
 WHATSAPP_SENDER_NAME = os.getenv("WHATSAPP_SENDER_NAME", "Max Market")
 WHATSAPP_SENDER_PHONE = os.getenv("WHATSAPP_SENDER_PHONE", "+917892675046")
+WHATSAPP_BRAND_NAME = os.getenv("WHATSAPP_BRAND_NAME", "MAXMARKET").strip() or "MAXMARKET"
+WHATSAPP_SERVICE_URL = os.getenv("WHATSAPP_SERVICE_URL", "http://127.0.0.1:3001").strip().rstrip("/")
+WHATSAPP_ORDER_NOTIFICATIONS_ENABLED = os.getenv("WHATSAPP_ORDER_NOTIFICATIONS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
 
 # Official Meta WhatsApp Cloud API (recommended for sending from +917892675046 as "Max Market")
 META_WA_PHONE_NUMBER_ID = os.getenv("META_WA_PHONE_NUMBER_ID")
@@ -206,6 +210,142 @@ def _send_order_confirmation_email(to_email, order_id, customer_name, customer_p
     else:
         print(f"[ORDER EMAIL] Not sent to {to_email} for {order_id}: {err}", flush=True)
     return ok
+
+
+def _resolve_customer_whatsapp_phone(db, order_row):
+    """Prefer the customer's registered users.phone; fall back to orders.customer_phone."""
+    registered_phone = None
+    cust_id = order_row["customer_id"] if "customer_id" in order_row.keys() else None
+    cust_email = (order_row["customer_email"] if "customer_email" in order_row.keys() else "") or ""
+    if cust_id:
+        u = db.execute("SELECT phone FROM users WHERE id = ?", (cust_id,)).fetchone()
+        if u and u["phone"]:
+            registered_phone = u["phone"]
+    if not registered_phone and cust_email.strip():
+        u = db.execute("SELECT phone FROM users WHERE lower(email) = lower(?)", (cust_email.strip(),)).fetchone()
+        if u and u["phone"]:
+            registered_phone = u["phone"]
+    return _normalize_phone(registered_phone or order_row["customer_phone"])
+
+
+def _format_order_whatsapp_status(event_type, order_dict):
+    ev = (event_type or order_dict.get("order_status") or "placed").strip().lower()
+    is_upi = order_dict.get("payment_method") == "Online Payment (UPI)"
+    if ev == "placed":
+        if is_upi:
+            return "Order Placed — Awaiting UPI Payment Verification"
+        return "Confirmed (Cash on Delivery)"
+    mapping = {
+        "confirmed": "Order Confirmed",
+        "packed": "Order is Being Prepared / Packed",
+        "ready for pickup": "Order is Ready for Delivery",
+        "assigned": "Order is Ready for Delivery (Delivery Partner Assigned)",
+        "out for delivery": "Order is Out for Delivery",
+        "in transit": "Order is Out for Delivery",
+        "delivered": "Order Completed & Delivered",
+        "cancelled": "Order Cancelled",
+        "payment_rejected": "UPI Payment Proof Rejected — Action Required",
+    }
+    return mapping.get(ev, order_dict.get("order_status") or "Order Updated")
+
+
+def _build_order_whatsapp_message(order_dict, event_type="placed", extra_note=None):
+    """Build a branded MAXMARKET WhatsApp order confirmation/status message."""
+    try:
+        items = order_dict.get("items") or json.loads(order_dict.get("items_json") or "[]")
+    except Exception:
+        items = []
+
+    vendor_names = []
+    product_lines = []
+    for item in items:
+        v_name = (item.get("vendor_name") or "").strip()
+        if v_name and v_name not in vendor_names:
+            vendor_names.append(v_name)
+        qty = int(item.get("quantity") or 1)
+        sub = float(item.get("subtotal", float(item.get("price") or 0) * qty))
+        product_lines.append(f"  • {item.get('name', 'Item')} × {qty} — ₹{sub:.2f}")
+
+    vendor_label = ", ".join(vendor_names) if vendor_names else "MAXMARKET Partner Shop"
+    items_block = "\n".join(product_lines) if product_lines else "  • Marketplace items"
+    status_label = _format_order_whatsapp_status(event_type, order_dict)
+    total_amount = float(order_dict.get("total_amount") or 0.0)
+    payment_method = order_dict.get("payment_method") or "Cash on Delivery (COD)"
+    payment_status = order_dict.get("payment_status") or "Pending"
+
+    parts = [
+        f"*{WHATSAPP_BRAND_NAME}* — Official Order Notification",
+        f"Hello *{order_dict.get('customer_name') or 'Customer'}*,",
+        "",
+        f"*Order Status:* {status_label}",
+        f"*Order ID:* {order_dict.get('id')}",
+        f"*Shop / Vendor:* {vendor_label}",
+        "",
+        "*Ordered Products:*",
+        items_block,
+        "",
+        f"*Total Amount:* ₹{total_amount:.2f}",
+        f"*Payment Method:* {payment_method}",
+        f"*Payment Status:* {payment_status}",
+    ]
+    if extra_note:
+        parts.extend(["", extra_note])
+    parts.extend(["", f"Thank you for shopping local with *{WHATSAPP_BRAND_NAME}*!"])
+    return "\n".join(parts)
+
+
+def _post_whatsapp_service_message(phone, message, order_id=None, event_type=None):
+    """Send a message through the separate whatsapp-web.js Node service."""
+    if not WHATSAPP_SERVICE_URL or not phone or not message:
+        return False, "WhatsApp service URL or phone missing"
+    try:
+        res = requests.post(
+            f"{WHATSAPP_SERVICE_URL}/send-message",
+            json={
+                "phone": phone,
+                "message": message,
+                "orderId": order_id,
+                "eventType": event_type,
+            },
+            timeout=5,
+        )
+        if 200 <= res.status_code < 300:
+            print(f"[WHATSAPP-WEB] Sent {event_type or 'update'} for {order_id} to {phone}", flush=True)
+            return True, None
+        err = res.json().get("error", res.text) if res.headers.get("content-type", "").startswith("application/json") else res.text
+        print(f"[WHATSAPP-WEB] Skipped/failed ({res.status_code}) for {order_id}: {err}", flush=True)
+        return False, err
+    except Exception as e:
+        print(f"[WHATSAPP-WEB] Service unreachable for {order_id}: {e}", flush=True)
+        return False, str(e)
+
+
+def _dispatch_order_whatsapp_notification(db, order_id, event_type="placed", extra_note=None):
+    """Format and send order WhatsApp notification without blocking checkout/order updates."""
+    if not WHATSAPP_ORDER_NOTIFICATIONS_ENABLED:
+        return False
+    row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if not row:
+        return False
+    phone = _resolve_customer_whatsapp_phone(db, row)
+    if not phone:
+        return False
+    order_dict = dict(row)
+    message = _build_order_whatsapp_message(order_dict, event_type=event_type, extra_note=extra_note)
+
+    if app.config.get("TESTING"):
+        if app.config.get("WHATSAPP_TEST_SYNC"):
+            ok, _ = _post_whatsapp_service_message(phone, message, order_id=order_id, event_type=event_type)
+            return ok
+        return False
+
+    t = threading.Thread(
+        target=_post_whatsapp_service_message,
+        args=(phone, message, order_id, event_type),
+        daemon=True,
+    )
+    t.start()
+    return True
 
 
 def _send_whatsapp_otp(to_phone, code):
@@ -1288,8 +1428,34 @@ def health_check():
         "service": "MAXMARKET Backend API",
         "timestamp": datetime.datetime.now().isoformat(),
         "database": "sqlite",
-        "payment": "Cash on Delivery (COD) Only"
+        "payment": "Cash on Delivery (COD) & Online Payment (UPI)"
     })
+
+
+@app.route("/api/whatsapp/status", methods=["GET"])
+def whatsapp_service_status():
+    if not WHATSAPP_SERVICE_URL:
+        return jsonify({"configured": False, "ready": False, "state": "UNCONFIGURED"}), 200
+    try:
+        res = requests.get(f"{WHATSAPP_SERVICE_URL}/health", timeout=2)
+        data = res.json() if res.headers.get("content-type", "").startswith("application/json") else {}
+        return jsonify({
+            "configured": True,
+            "reachable": True,
+            "ready": bool(data.get("ready")),
+            "state": data.get("state", "UNKNOWN"),
+            "connectedPhone": data.get("connectedPhone"),
+            "serviceUrl": WHATSAPP_SERVICE_URL,
+        }), 200
+    except Exception as e:
+        return jsonify({
+            "configured": True,
+            "reachable": False,
+            "ready": False,
+            "state": "OFFLINE",
+            "serviceUrl": WHATSAPP_SERVICE_URL,
+            "error": str(e),
+        }), 200
 
 # --- Authentication ---
 @app.route("/api/auth/verify-token", methods=["POST"])
@@ -1951,7 +2117,7 @@ def vendor_my_shop():
                 o["items"] = matching_items
                 o["vendor_subtotal"] = sum(i.get("subtotal", i.get("price", 0) * i.get("quantity", 1)) for i in matching_items)
                 pay_row = db.execute(
-                    "SELECT id, transaction_id, payment_status, submitted_at, verified_at, rejection_reason FROM payments WHERE order_id = ? ORDER BY submitted_at DESC LIMIT 1",
+                    "SELECT id, transaction_id, screenshot_url, payment_status, submitted_at, verified_at, rejection_reason FROM payments WHERE order_id = ? ORDER BY submitted_at DESC LIMIT 1",
                     (o["id"],)
                 ).fetchone()
                 o["latest_payment"] = dict(pay_row) if pay_row else None
@@ -2649,7 +2815,7 @@ def handle_orders():
         if not customer_name:
             return jsonify({"error": "Please provide your full name for delivery"}), 400
         if not customer_phone:
-            return jsonify({"error": "Please provide a contact phone number for Cash on Delivery"}), 400
+            return jsonify({"error": "Please provide a contact phone number for delivery"}), 400
         if not delivery_address:
             return jsonify({"error": "Please provide your delivery address"}), 400
         if not items or len(items) == 0:
@@ -2657,13 +2823,14 @@ def handle_orders():
 
         total_amount = 0.0
         verified_items = []
+        stock_updates = []
         for item in items:
             p_id = item.get("product_id") or item.get("id")
             qty = int(item.get("quantity") or 1)
             p_row = db.execute("SELECT * FROM products WHERE id = ?", (p_id,)).fetchone()
             if not p_row:
                 continue
-            
+
             unit_price = float(p_row["price"])
             subtotal = unit_price * qty
             total_amount += subtotal
@@ -2685,7 +2852,7 @@ def handle_orders():
 
             new_stock = max(0, int(p_row["stock_quantity"]) - qty)
             new_status = "out_of_stock" if new_stock == 0 else p_row["status"]
-            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, p_row["id"]))
+            stock_updates.append((new_stock, new_status, p_row["id"]))
 
         if not verified_items:
             return jsonify({"error": "None of the ordered products could be found"}), 400
@@ -2704,7 +2871,7 @@ def handle_orders():
                 allowed, dist, settings = validate_location_range(db, delivery_lat, delivery_lng)
                 if not allowed and settings["range_enabled"]:
                     return jsonify({
-                        "error": f"Delivery Out of Range: Your delivery address is {dist:.1f} km away from our hub, exceeding our maximum delivery radius of {settings['max_radius_km']:.1f} km ({settings['hub_name']}). We cannot accept Cash on Delivery orders for this location.",
+                        "error": f"Delivery Out of Range: Your delivery address is {dist:.1f} km away from our hub, exceeding our maximum delivery radius of {settings['max_radius_km']:.1f} km ({settings['hub_name']}). We cannot accept orders for this location.",
                         "distance_km": round(dist, 2),
                         "max_radius_km": settings["max_radius_km"],
                         "hub_name": settings["hub_name"],
@@ -2745,6 +2912,9 @@ def handle_orders():
                     "error": "This shop does not have an admin-approved UPI QR code yet. Please select Cash on Delivery (COD)."
                 }), 400
 
+        for new_stock, new_status, prod_id in stock_updates:
+            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, prod_id))
+
         prefix = "UPI-" if is_upi else "COD-"
         order_id = prefix + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
         initial_payment_status = "Awaiting Payment" if is_upi else "Pending (COD on arrival)"
@@ -2767,12 +2937,7 @@ def handle_orders():
         db.commit()
 
         confirmation_email_sent = False
-        if customer_email and not app.config.get("TESTING") and not is_upi:
-            confirmation_email_sent = _send_order_confirmation_email(
-                customer_email, order_id, customer_name, customer_phone,
-                delivery_address, delivery_area, delivery_city,
-                verified_items, final_total
-            )
+        whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
 
         resp_payload = {
             "message": (
@@ -2790,6 +2955,7 @@ def handle_orders():
             "order_status": "Pending",
             "customer_email": customer_email,
             "confirmation_email_sent": confirmation_email_sent,
+            "whatsapp_notified": whatsapp_notified,
             "items": verified_items
         }
         if is_upi and upi_vendor:
@@ -2929,9 +3095,20 @@ def update_order_status(id):
     if not order_row:
         return jsonify({"error": "Order not found"}), 404
 
+    if user["role"] == "vendor":
+        v_id = user.get("vendor", {}).get("id")
+        try:
+            order_items = json.loads(order_row["items_json"] or "[]")
+        except Exception:
+            order_items = []
+        if not v_id or (order_row["vendor_id"] != v_id and not any(i.get("vendor_id") == v_id for i in order_items)):
+            return jsonify({"error": "Forbidden: You can only update orders containing your shop's items."}), 403
+
     is_upi = order_row["payment_method"] == "Online Payment (UPI)"
     if is_upi:
-        if new_status in ("Confirmed", "Packed", "Out for Delivery", "Delivered") and order_row["payment_status"] != "Paid":
+        if new_status in ("Confirmed", "Packed", "Out for Delivery", "Delivered") and (
+            order_row["payment_status"] != "Paid" or not order_row["payment_verified"]
+        ):
             return jsonify({"error": "Online UPI payment must be verified (Paid) by Admin before processing or delivering this order."}), 400
         payment_status = order_row["payment_status"]
     else:
@@ -2960,6 +3137,7 @@ def update_order_status(id):
             WHERE id = ?
         """, (new_status, payment_status, id))
     db.commit()
+    _dispatch_order_whatsapp_notification(db, id, event_type=new_status)
     return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
 
 
@@ -3045,7 +3223,7 @@ def serve_payment_screenshot(filename):
     expected_url = f"/api/payments/screenshot/{filename}"
     db = get_db()
     pay_row = db.execute("""
-        SELECT p.customer_id, o.customer_email
+        SELECT p.customer_id, p.vendor_id, o.customer_email
         FROM payments p
         JOIN orders o ON p.order_id = o.id
         WHERE p.screenshot_url = ?
@@ -3056,9 +3234,106 @@ def serve_payment_screenshot(filename):
         (pay_row["customer_id"] and pay_row["customer_id"] == user["uid"])
         or (pay_row["customer_email"] and pay_row["customer_email"].lower() == user["email"])
     )
-    if user["role"] != "admin" and not is_owner:
+    is_order_vendor = bool(
+        user.get("role") == "vendor"
+        and user.get("vendor")
+        and pay_row["vendor_id"] == user["vendor"]["id"]
+    )
+    if user["role"] != "admin" and not is_owner and not is_order_vendor:
         return jsonify({"error": "Forbidden: You are not authorized to view this screenshot."}), 403
     return send_from_directory(os.path.join(UPLOAD_FOLDER, "screenshots"), filename)
+
+
+def _confirm_payment_record(db, pay, reviewer_uid):
+    """Mark a pending UPI payment record as PAID and update its linked order."""
+    if pay["payment_status"] == "PAID":
+        return jsonify({"error": "Payment has already been confirmed."}), 409
+    if pay["payment_status"] != "PENDING VERIFICATION":
+        return jsonify({"error": f"Cannot confirm payment in status '{pay['payment_status']}'."}), 400
+
+    db.execute("""
+        UPDATE payments
+        SET payment_status = 'PAID',
+            verified_by = ?,
+            verified_at = datetime('now'),
+            rejection_reason = NULL
+        WHERE id = ?
+    """, (reviewer_uid, pay["id"]))
+    db.execute("""
+        UPDATE orders
+        SET payment_status = 'Paid',
+            payment_verified = 1,
+            order_status = CASE WHEN order_status = 'Pending' THEN 'Confirmed' ELSE order_status END,
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (pay["order_id"],))
+    db.commit()
+
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
+        _send_smtp_email(
+            order_row["customer_email"],
+            f"{WHATSAPP_SENDER_NAME} — UPI Payment Confirmed ({pay['order_id']})",
+            (
+                f"Hi {order_row['customer_name']},\n\n"
+                f"Your UPI payment of ₹{float(pay['amount']):.2f} (UTR: {pay['transaction_id']}) "
+                f"for Order {pay['order_id']} has been VERIFIED and marked as PAID.\n"
+                f"Your order is now confirmed for processing.\n\n— {WHATSAPP_SENDER_NAME}"
+            )
+        )
+    _dispatch_order_whatsapp_notification(
+        db,
+        pay["order_id"],
+        event_type="Confirmed",
+        extra_note=f"UPI Payment Verified (UTR: {pay['transaction_id']})."
+    )
+    return jsonify({"message": f"Payment {pay['id']} confirmed as PAID.", "order_id": pay["order_id"], "payment_status": "PAID"}), 200
+
+
+def _reject_payment_record(db, pay, reviewer_uid, reason):
+    """Reject a pending UPI payment record with a reason and allow customer resubmission."""
+    if pay["payment_status"] == "PAID":
+        return jsonify({"error": "Cannot reject a payment that is already PAID."}), 409
+    if pay["payment_status"] != "PENDING VERIFICATION":
+        return jsonify({"error": f"Payment is already '{pay['payment_status']}'."}), 400
+
+    db.execute("""
+        UPDATE payments
+        SET payment_status = 'REJECTED',
+            verified_by = ?,
+            verified_at = datetime('now'),
+            rejection_reason = ?
+        WHERE id = ?
+    """, (reviewer_uid, reason, pay["id"]))
+    db.execute("""
+        UPDATE orders
+        SET payment_status = 'Rejected',
+            payment_verified = 0,
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (pay["order_id"],))
+    db.commit()
+
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
+        _send_smtp_email(
+            order_row["customer_email"],
+            f"{WHATSAPP_SENDER_NAME} — UPI Payment Rejected ({pay['order_id']})",
+            (
+                f"Hi {order_row['customer_name']},\n\n"
+                f"Your UPI payment submission (UTR: {pay['transaction_id']}) for Order {pay['order_id']} was rejected.\n"
+                f"Reason: {reason}\n\n"
+                f"Please open 'My Orders' on {WHATSAPP_SENDER_NAME} to resubmit a valid Transaction ID and screenshot.\n\n"
+                f"— {WHATSAPP_SENDER_NAME}"
+            )
+        )
+    _dispatch_order_whatsapp_notification(
+        db,
+        pay["order_id"],
+        event_type="payment_rejected",
+        extra_note=f"Reason: {reason}. Please resubmit your UTR & screenshot in My Orders."
+    )
+    return jsonify({"message": f"Payment {pay['id']} rejected.", "order_id": pay["order_id"], "payment_status": "REJECTED", "rejection_reason": reason}), 200
 
 
 @app.route("/api/admin/payments", methods=["GET"])
@@ -3087,42 +3362,7 @@ def admin_confirm_payment(payment_id):
     pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
     if not pay:
         return jsonify({"error": "Payment record not found."}), 404
-    if pay["payment_status"] == "PAID":
-        return jsonify({"error": "Payment has already been confirmed."}), 409
-    if pay["payment_status"] != "PENDING VERIFICATION":
-        return jsonify({"error": f"Cannot confirm payment in status '{pay['payment_status']}'."}), 400
-
-    db.execute("""
-        UPDATE payments
-        SET payment_status = 'PAID',
-            verified_by = ?,
-            verified_at = datetime('now'),
-            rejection_reason = NULL
-        WHERE id = ?
-    """, (user["uid"], payment_id))
-    db.execute("""
-        UPDATE orders
-        SET payment_status = 'Paid',
-            payment_verified = 1,
-            order_status = CASE WHEN order_status = 'Pending' THEN 'Confirmed' ELSE order_status END,
-            updated_at = datetime('now')
-        WHERE id = ?
-    """, (pay["order_id"],))
-    db.commit()
-
-    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
-    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
-        _send_smtp_email(
-            order_row["customer_email"],
-            f"{WHATSAPP_SENDER_NAME} — UPI Payment Confirmed ({pay['order_id']})",
-            (
-                f"Hi {order_row['customer_name']},\n\n"
-                f"Your UPI payment of ₹{float(pay['amount']):.2f} (UTR: {pay['transaction_id']}) "
-                f"for Order {pay['order_id']} has been VERIFIED and marked as PAID.\n"
-                f"Your order is now confirmed for processing.\n\n— {WHATSAPP_SENDER_NAME}"
-            )
-        )
-    return jsonify({"message": f"Payment {payment_id} confirmed as PAID.", "order_id": pay["order_id"], "payment_status": "PAID"})
+    return _confirm_payment_record(db, pay, user["uid"])
 
 
 @app.route("/api/admin/payments/<payment_id>/reject", methods=["POST"])
@@ -3138,42 +3378,58 @@ def admin_reject_payment(payment_id):
     pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
     if not pay:
         return jsonify({"error": "Payment record not found."}), 404
-    if pay["payment_status"] == "PAID":
-        return jsonify({"error": "Cannot reject a payment that is already PAID."}), 409
-    if pay["payment_status"] != "PENDING VERIFICATION":
-        return jsonify({"error": f"Payment is already '{pay['payment_status']}'."}), 400
+    return _reject_payment_record(db, pay, user["uid"], reason)
 
-    db.execute("""
-        UPDATE payments
-        SET payment_status = 'REJECTED',
-            verified_by = ?,
-            verified_at = datetime('now'),
-            rejection_reason = ?
-        WHERE id = ?
-    """, (user["uid"], reason, payment_id))
-    db.execute("""
-        UPDATE orders
-        SET payment_status = 'Rejected',
-            payment_verified = 0,
-            updated_at = datetime('now')
-        WHERE id = ?
-    """, (pay["order_id"],))
-    db.commit()
 
-    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
-    if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
-        _send_smtp_email(
-            order_row["customer_email"],
-            f"{WHATSAPP_SENDER_NAME} — UPI Payment Rejected ({pay['order_id']})",
-            (
-                f"Hi {order_row['customer_name']},\n\n"
-                f"Your UPI payment submission (UTR: {pay['transaction_id']}) for Order {pay['order_id']} was rejected.\n"
-                f"Reason: {reason}\n\n"
-                f"Please open 'My Orders' on {WHATSAPP_SENDER_NAME} to resubmit a valid Transaction ID and screenshot.\n\n"
-                f"— {WHATSAPP_SENDER_NAME}"
-            )
-        )
-    return jsonify({"message": f"Payment {payment_id} rejected.", "order_id": pay["order_id"], "payment_status": "REJECTED", "rejection_reason": reason})
+@app.route("/api/vendor/payments", methods=["GET"])
+def vendor_list_payments():
+    user = get_current_user_from_request()
+    if not user or user["role"] != "vendor" or not user.get("vendor"):
+        return jsonify({"error": "Approved vendor access required"}), 403
+    v_id = user["vendor"]["id"]
+    rows = get_db().execute("""
+        SELECT p.*, o.customer_name, o.customer_email, o.customer_phone, o.order_status,
+               o.delivery_address, v.name as vendor_name
+        FROM payments p
+        JOIN orders o ON p.order_id = o.id
+        LEFT JOIN vendors v ON p.vendor_id = v.id
+        WHERE p.vendor_id = ?
+        ORDER BY CASE p.payment_status WHEN 'PENDING VERIFICATION' THEN 0 WHEN 'REJECTED' THEN 1 ELSE 2 END,
+                 p.submitted_at DESC
+    """, (v_id,)).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/api/vendor/payments/<payment_id>/confirm", methods=["POST"])
+def vendor_confirm_payment(payment_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "vendor" or not user.get("vendor"):
+        return jsonify({"error": "Approved vendor access required"}), 403
+    db = get_db()
+    pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    if not pay:
+        return jsonify({"error": "Payment record not found."}), 404
+    if pay["vendor_id"] != user["vendor"]["id"]:
+        return jsonify({"error": "Forbidden: This payment belongs to another shop."}), 403
+    return _confirm_payment_record(db, pay, user["uid"])
+
+
+@app.route("/api/vendor/payments/<payment_id>/reject", methods=["POST"])
+def vendor_reject_payment(payment_id):
+    user = get_current_user_from_request()
+    if not user or user["role"] != "vendor" or not user.get("vendor"):
+        return jsonify({"error": "Approved vendor access required"}), 403
+    data = request.get_json() or {}
+    reason = (data.get("reason") or data.get("rejection_reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "Please provide a rejection reason."}), 400
+    db = get_db()
+    pay = db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    if not pay:
+        return jsonify({"error": "Payment record not found."}), 404
+    if pay["vendor_id"] != user["vendor"]["id"]:
+        return jsonify({"error": "Forbidden: This payment belongs to another shop."}), 403
+    return _reject_payment_record(db, pay, user["uid"], reason)
 
 # ==================== DELIVERY GEOFENCE & PARTNER ENDPOINTS ====================
 
@@ -3503,6 +3759,7 @@ def delivery_partner_orders():
         SELECT * FROM orders
         WHERE (delivery_partner_id IS NULL OR delivery_partner_id = '')
           AND order_status IN ('Pending', 'Confirmed', 'Packed', 'Ready for Pickup')
+          AND (payment_method != 'Online Payment (UPI)' OR (payment_status = 'Paid' AND payment_verified = 1))
         ORDER BY created_at DESC
     """).fetchall()
 
@@ -3530,7 +3787,11 @@ def delivery_partner_orders():
     my_orders = [parse_order(r) for r in my_rows]
 
     delivered_count = sum(1 for o in my_orders if o["order_status"] == "Delivered")
-    cash_collected = sum(float(o["total_amount"] or 0) for o in my_orders if o["order_status"] == "Delivered")
+    cash_collected = sum(
+        float(o["total_amount"] or 0)
+        for o in my_orders
+        if o["order_status"] == "Delivered" and o.get("payment_method") != "Online Payment (UPI)"
+    )
     active_count = sum(1 for o in my_orders if o["order_status"] not in ["Delivered", "Cancelled"])
 
     return jsonify({
@@ -3555,6 +3816,16 @@ def delivery_partner_accept():
         return jsonify({"error": "order_id is required"}), 400
 
     db = get_db()
+    target = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if not target:
+        return jsonify({"error": "Order not found or no longer available for delivery."}), 404
+    if target["order_status"] in ("Cancelled", "Delivered"):
+        return jsonify({"error": f"Order {order_id} is {target['order_status']} and cannot be accepted."}), 400
+    if target["payment_method"] == "Online Payment (UPI)" and (
+        target["payment_status"] != "Paid" or not target["payment_verified"]
+    ):
+        return jsonify({"error": "Online UPI payment must be verified (Paid) by Admin before a delivery partner can accept this order."}), 400
+
     cursor = db.cursor()
     cursor.execute("""
         UPDATE orders
@@ -3565,6 +3836,8 @@ def delivery_partner_accept():
             accepted_at = datetime('now'),
             updated_at = datetime('now')
         WHERE id = ? AND (delivery_partner_id IS NULL OR delivery_partner_id = '')
+          AND order_status NOT IN ('Cancelled', 'Delivered')
+          AND (payment_method != 'Online Payment (UPI)' OR (payment_status = 'Paid' AND payment_verified = 1))
     """, (
         user["uid"],
         user.get("full_name") or user.get("name") or "Delivery Partner",
@@ -3581,6 +3854,14 @@ def delivery_partner_accept():
                 "already_taken": True
             }), 409
         return jsonify({"error": "Order not found or no longer available for delivery."}), 404
+
+    partner_name = user.get("full_name") or user.get("name") or "Delivery Partner"
+    _dispatch_order_whatsapp_notification(
+        db,
+        order_id,
+        event_type="Assigned",
+        extra_note=f"Delivery Partner: {partner_name}"
+    )
 
     return jsonify({
         "message": f"Order {order_id} assigned to you successfully! Please proceed to pick up the items.",
@@ -3609,15 +3890,20 @@ def delivery_partner_update_status():
     if row["delivery_partner_id"] != user["uid"] and user["role"] != "admin":
         return jsonify({"error": "You are not assigned to this delivery."}), 403
 
+    is_upi = row["payment_method"] == "Online Payment (UPI)"
+    if is_upi and (row["payment_status"] != "Paid" or not row["payment_verified"]):
+        return jsonify({"error": "Online UPI payment must be verified (Paid) by Admin before delivery updates."}), 400
+
     if new_status == "Delivered":
+        delivered_payment_status = row["payment_status"] if is_upi else "Paid (Cash on Delivery collected)"
         db.execute("""
             UPDATE orders
             SET order_status = 'Delivered',
-                payment_status = 'Paid (Cash on Delivery collected)',
+                payment_status = ?,
                 delivered_at = datetime('now'),
                 updated_at = datetime('now')
             WHERE id = ?
-        """, (order_id,))
+        """, (delivered_payment_status, order_id))
     elif new_status == "Out for Delivery":
         db.execute("""
             UPDATE orders
@@ -3630,6 +3916,7 @@ def delivery_partner_update_status():
         db.execute("UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?", (new_status, order_id))
 
     db.commit()
+    _dispatch_order_whatsapp_notification(db, order_id, event_type=new_status)
     return jsonify({
         "message": f"Order {order_id} marked as {new_status}.",
         "order_id": order_id,

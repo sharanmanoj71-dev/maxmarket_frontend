@@ -212,55 +212,24 @@
     </div>
 
     <div id="authLoginSubpanel">
-      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Sign in to sync your wishlist, live Cash on Delivery orders, and doorstep address.</p>
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Sign in to sync your wishlist, live orders, and doorstep address.</p>
       <button type="button" class="primary full" id="customerGoogleBtn">Continue with Google (Firebase)</button>
-      <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or with email, password &amp; OTP —</div>
+      <div style="text-align:center;margin:12px 0;color:var(--muted);font-size:12px;">— or sign in with email &amp; password —</div>
       <label>Email<input id="customerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
       <label>Password<input id="customerPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
-      <label>Phone Number (bound to your account)
-        <div class="otp-phone-row">
-          <input id="customerPhone" type="tel" autocomplete="tel" placeholder="+91 98765 43210">
-          <button type="button" class="secondary otp-send-btn" id="sendOtpBtn">Send OTP</button>
-        </div>
-      </label>
-      <div id="otpSection" class="otp-box hidden">
-        <div class="otp-box-head">
-          <span>Enter 6-digit OTP</span>
-          <span id="otpPhoneLabel" class="otp-phone-tag"></span>
-        </div>
-        <div class="otp-input-row">
-          <input id="otpCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit OTP">
-          <button type="button" class="primary otp-verify-btn" id="verifyOtpBtn">Verify OTP</button>
-        </div>
-      </div>
-      <div id="otpVerifiedBadge" class="otp-verified-badge hidden">✓ OTP verified for phone &amp; email</div>
-      <button type="button" class="primary full" id="customerLoginBtn">Sign in with Email &amp; OTP</button>
+      <button type="button" class="primary full" id="customerLoginBtn">Sign in with Email</button>
     </div>
 
     <div id="authSignupSubpanel" class="hidden">
-      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Verify your email OTP and GPS delivery coordinates to create your account.</p>
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;">Enter your details and GPS delivery coordinates to create your account.</p>
       <label>Full Name *<input id="regNameInput" placeholder="e.g. Rohan Kapoor"></label>
       <div class="checkout-grid">
         <label>Email *<input id="regEmailInput" type="email" placeholder="you@example.com"></label>
         <label>Password *<input id="regPasswordInput" type="password" placeholder="Min 6 characters"></label>
       </div>
-      <label>Phone Number *
-        <div class="otp-phone-row">
-          <input id="regPhoneInput" type="tel" placeholder="+91 98765 43210">
-          <button type="button" class="secondary otp-send-btn" id="sendRegOtpBtn">Send OTP</button>
-        </div>
+      <label>WhatsApp / Mobile Number *
+        <input id="regPhoneInput" type="tel" placeholder="+91 98765 43210">
       </label>
-      <div id="regOtpSection" class="otp-box hidden">
-        <div class="otp-box-head">
-          <span>Enter 6-digit OTP</span>
-          <span id="regOtpPhoneLabel" class="otp-phone-tag"></span>
-        </div>
-        <div class="otp-input-row">
-          <input id="regOtpCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit OTP">
-          <button type="button" class="primary otp-verify-btn" id="verifyRegOtpBtn">Verify OTP</button>
-        </div>
-      </div>
-      <div id="regOtpVerifiedBadge" class="otp-verified-badge hidden">✓ OTP verified for phone &amp; email</div>
       <label>Delivery Address *<input id="regAddressInput" placeholder="Flat / House No., Street, Building"></label>
       <div class="checkout-grid">
         <label>Neighborhood Area<input id="regAreaInput" placeholder="e.g. Vidyagiri, Swaraj Maidan, Alangar"></label>
@@ -281,10 +250,10 @@
         </div>
       </div>
 
-      <button type="button" class="primary full" id="customerSignupBtn" style="margin-top:6px;">Create Verified Account</button>
+      <button type="button" class="primary full" id="customerSignupBtn" style="margin-top:6px;">Create Account</button>
     </div>
 
-    <p class="fineprint" id="customerAuthMsg" style="margin-top:10px;">Secured by Firebase Authentication, Email OTP &amp; Local Geofence.</p>
+    <p class="fineprint" id="customerAuthMsg" style="margin-top:10px;">Secured by Firebase Authentication &amp; Local Geofence.</p>
     <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #cbd5e1;text-align:center;">
       <a href="/delivery.html" style="font-size:12px;color:#0b3d91;font-weight:700;text-decoration:none;">🛵 Are you a Delivery Partner? Open Rider Portal →</a>
     </div>
@@ -452,8 +421,8 @@
       <div class="row-total"><span>Items Subtotal</span><span id="cartSubtotalText">₹0.00</span></div>
       <div class="row-total hidden" id="cartDiscountRow" style="color:#16a34a;font-weight:700;"><span>Promo Discount (<b id="appliedCouponBadge"></b>)</span><span id="cartDiscountText">-₹0.00</span></div>
       <div class="row-total"><span>Delivery Fee (Local)</span><span style="color:#166534;font-weight:700;">FREE</span></div>
-      <div class="row-total"><span>Payment Method</span><span style="font-weight:700;color:var(--dark);">Cash on Delivery</span></div>
-      <div class="grand-total"><span>Total Cash to Pay</span><span id="cartGrandTotalText">₹0.00</span></div>
+      <div class="row-total"><span>Payment Method</span><span id="cartPaymentMethodText" style="font-weight:700;color:var(--dark);">Cash on Delivery</span></div>
+      <div class="grand-total"><span id="cartGrandTotalLabel">Total Cash to Pay</span><span id="cartGrandTotalText">₹0.00</span></div>
     </div>
 
     <div class="checkout-form" style="margin-top:14px;">
@@ -465,8 +434,8 @@
       <input type="hidden" id="checkoutLatInput">
       <input type="hidden" id="checkoutLngInput">
       <label>Recipient Name *<input required id="codCustomerName" placeholder="Full name of person receiving order"></label>
-      <label>Email (for order confirmation)<input id="codCustomerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
-      <label>Contact Phone (for delivery call) *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
+      <label>Email (optional)<input id="codCustomerEmail" type="email" autocomplete="email" placeholder="you@example.com"></label>
+      <label>WhatsApp / Contact Phone *<input required id="codCustomerPhone" type="tel" placeholder="+91 98765 43210"></label>
       <label>Delivery Address (Flat / House No., Building, Street) *<input required id="codCustomerAddress" placeholder="e.g. Flat 302, Green Heights, SV Road"></label>
       <div class="checkout-grid">
         <label>Area / Landmark<input id="codCustomerArea" placeholder="e.g. Vidyagiri, Swaraj Maidan"></label>
@@ -521,8 +490,11 @@
   <form id="upiProofForm" style="margin-top:14px;">
     <h3 style="font-size:14px;margin:0 0 8px;">Submit Payment Proof</h3>
     <label>Order ID<input id="upiProofOrderId" readonly style="background:#f1f5f9;font-weight:700;"></label>
-    <label>Transaction ID / UTR Number *<input required id="upiTransactionId" placeholder="e.g. 432109876543"></label>
+    <label>Transaction ID / UTR Number *<input required id="upiTransactionId" minlength="6" maxlength="40" placeholder="e.g. 432109876543"></label>
     <label>Payment Screenshot (PNG, JPG, JPEG, max 5 MB) *<input required id="upiScreenshotInput" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
+    <div id="upiScreenshotPreviewWrap" class="hidden" style="margin:6px 0 10px;text-align:center;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:8px;">
+      <img id="upiScreenshotPreviewImg" alt="Selected payment screenshot preview" style="max-height:140px;max-width:100%;object-fit:contain;border-radius:6px;">
+    </div>
     <button type="submit" class="primary full" id="submitUpiProofBtn">Submit Payment <span>→</span></button>
     <p class="fineprint" id="upiProofMsg">Your payment will enter Pending Verification for Admin confirmation.</p>
   </form>

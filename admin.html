@@ -64,14 +64,14 @@
       <div class="stat"><b id="vendorCount">0</b><span>Active Vendors</span></div>
       <div class="stat"><b id="categoryCount">0</b><span>Categories</span></div>
       <div class="stat" style="border-left:3px solid #16a34a;"><b id="pendingRequestCount" style="color:#16a34a;">0</b><span>Vendor Requests</span></div>
-      <div class="stat" style="border-left:3px solid #0284c7;"><b id="orderCount" style="color:#0284c7;">0</b><span>COD Orders</span></div>
+      <div class="stat" style="border-left:3px solid #0284c7;"><b id="orderCount" style="color:#0284c7;">0</b><span>Total Orders</span></div>
     </section>
 
     <!-- Stats Row (Vendor Store View) -->
     <section class="stats hidden" id="vendorStatsSection" style="grid-template-columns:repeat(3, 1fr);">
       <div class="stat"><b id="vendorProductCount">0</b><span>My Shop Products</span></div>
-      <div class="stat" style="border-left:3px solid #0284c7;"><b id="vendorOrderCount" style="color:#0284c7;">0</b><span>Incoming COD Orders</span></div>
-      <div class="stat" style="border-left:3px solid #16a34a;"><b id="vendorTotalEarnings">₹0.00</b><span>COD Order Volume</span></div>
+      <div class="stat" style="border-left:3px solid #0284c7;"><b id="vendorOrderCount" style="color:#0284c7;">0</b><span>My Shop Orders</span></div>
+      <div class="stat" style="border-left:3px solid #16a34a;"><b id="vendorTotalEarnings">₹0.00</b><span>Order Volume</span></div>
     </section>
 
     <!-- Navigation Tabs -->
@@ -91,7 +91,7 @@
         📲 Vendor QR Approval <span class="badge-count" id="tabQrBadge">0</span>
       </button>
       <button class="tab-btn" id="tabPaymentsBtn" onclick="switchTab('payments')">
-        💳 Online Payment Verification <span class="badge-count" id="tabPaymentBadge">0</span>
+        <span id="tabPaymentsLabel">💳 Online Payment Verification</span> <span class="badge-count" id="tabPaymentBadge">0</span>
       </button>
       <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop &amp; UPI Settings</button>
       <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
@@ -105,7 +105,7 @@
       <div class="row section-head">
         <div>
           <h2 id="catalogHeading">Product Catalog</h2>
-          <p class="muted" id="catalogSub">Manage marketplace products available for Cash on Delivery.</p>
+          <p class="muted" id="catalogSub">Manage marketplace products available for Cash on Delivery &amp; UPI.</p>
         </div>
         <div class="head-actions">
           <input id="search" placeholder="Search products…">
@@ -172,12 +172,12 @@
       </div>
     </section>
 
-    <!-- TAB 4: Orders (Cash on Delivery ONLY) -->
+    <!-- TAB 4: Orders (COD & Online UPI) -->
     <section class="card hidden" id="ordersSection">
       <div class="row section-head">
         <div>
-          <h2 id="ordersHeading">Cash on Delivery Orders</h2>
-          <p class="muted" id="ordersSub">Customer orders requiring cash payment upon doorstep delivery.</p>
+          <h2 id="ordersHeading">Marketplace Orders (COD &amp; UPI)</h2>
+          <p class="muted" id="ordersSub">Track Cash on Delivery and Online UPI orders.</p>
         </div>
         <div class="head-actions">
           <input id="orderSearch" placeholder="Filter orders by ID or customer…">
@@ -262,12 +262,12 @@
       </div>
     </section>
 
-    <!-- TAB: Online Payment Verification (Admin Only) -->
+    <!-- TAB: Online Payment Verification (Admin & Vendor) -->
     <section class="card hidden" id="paymentsSection">
       <div class="row section-head">
         <div>
-          <h2>Online Payment Verification</h2>
-          <p class="muted">Independently verify UTR / Transaction IDs against your bank or UPI records before confirming payment.</p>
+          <h2 id="paymentsHeading">Online Payment Verification</h2>
+          <p class="muted" id="paymentsSub">Independently verify UTR / Transaction IDs against your bank or UPI records before confirming payment.</p>
         </div>
         <div class="head-actions">
           <select id="paymentStatusFilter" style="width:auto;margin:0;" onchange="renderPaymentVerifications()">

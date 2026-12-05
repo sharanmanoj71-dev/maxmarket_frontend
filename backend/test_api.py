@@ -1,9 +1,25 @@
 import os
 import sys
 import json
+import shutil
+import tempfile
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from app import app, init_db, get_db
+import app as app_module
+
+# Run tests against an isolated temporary copy of the database and uploads folder
+_tmp_dir = tempfile.TemporaryDirectory()
+_orig_db = app_module.DATABASE_PATH
+_test_db = os.path.join(_tmp_dir.name, "test_maxmarket.db")
+if os.path.exists(_orig_db):
+    shutil.copy2(_orig_db, _test_db)
+app_module.DATABASE_PATH = _test_db
+app_module.UPLOAD_FOLDER = os.path.join(_tmp_dir.name, "uploads")
+os.makedirs(app_module.UPLOAD_FOLDER, exist_ok=True)
+
+app = app_module.app
+init_db = app_module.init_db
+get_db = app_module.get_db
 
 init_db()
 client = app.test_client()
@@ -272,12 +288,9 @@ try:
     res_receipt = client.post("/api/orders", json=receipt_payload)
     assert res_receipt.status_code == 201, f"Order receipt test failed: {res_receipt.data}"
     rec_data = res_receipt.get_json()
-    assert rec_data["confirmation_email_sent"] is True
-    assert len(sent_receipts) == 1
-    assert sent_receipts[0][0] == "buyer@example.com"
-    assert rec_data["order_id"] in sent_receipts[0][1]
-    assert "Cash on Delivery" in sent_receipts[0][2]
-    print(f"✓ Order Confirmation Email Receipt: Verified for {rec_data['order_id']}")
+    assert rec_data["confirmation_email_sent"] is False
+    assert len(sent_receipts) == 0
+    print(f"✓ Order Placement (No Gmail Email Sent): Verified for {rec_data['order_id']}")
 finally:
     app_module._send_smtp_email = orig_smtp_send
 
@@ -335,6 +348,18 @@ upi_order_payload = {
     "payment_method": "Online Payment (UPI)",
     "items": [{"id": order_item["id"], "quantity": 1}]
 }
+
+# Unapproved second vendor UPI order must fail without decrementing stock
+second_vendor_prod = next(p for p in products if p["vendor_id"] != order_item["vendor_id"])
+stock_before_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
+res_unapproved_ord = client.post("/api/orders", json={
+    **upi_order_payload,
+    "items": [{"id": second_vendor_prod["id"], "quantity": 1}]
+})
+assert res_unapproved_ord.status_code == 400
+stock_after_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
+assert stock_after_fail == stock_before_fail, "Failed UPI order must not decrement product stock"
+
 res_upi_ord = client.post("/api/orders", json=upi_order_payload)
 assert res_upi_ord.status_code == 201, f"UPI order creation failed: {res_upi_ord.data}"
 upi_ord = res_upi_ord.get_json()
@@ -342,8 +367,20 @@ assert upi_ord["payment_status"] == "Awaiting Payment" and upi_ord["is_static_qr
 assert "upi://pay?" in upi_ord["upi_uri"]
 upi_order_id = upi_ord["order_id"]
 
-# Order cannot be confirmed before Admin verifies payment
+# Order cannot be confirmed before Admin verifies payment, nor updated by another vendor
 assert client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Confirmed"}).status_code == 400
+other_vendor_login = client.post("/api/auth/login-vendor", json={"vendor_id": second_vendor_prod["vendor_id"]})
+assert other_vendor_login.status_code == 200
+other_vendor_headers = {"Authorization": f"Bearer {other_vendor_login.get_json()['token']}"}
+assert client.put(f"/api/orders/{upi_order_id}/status", headers=other_vendor_headers, json={"status": "Cancelled"}).status_code == 403
+
+# Delivery Partner cannot see or accept unverified UPI order
+rider_login = client.post("/api/delivery-partner/login", json={"rider_id": "rider-arjun-1"})
+assert rider_login.status_code == 200, f"Rider login failed: {rider_login.data}"
+rider_headers = {"Authorization": f"Bearer {rider_login.get_json()['token']}"}
+avail_before = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
+assert not any(o["id"] == upi_order_id for o in avail_before), "Unverified UPI order must not appear in rider pool"
+assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": upi_order_id}).status_code == 400
 
 # Customer submits payment proof
 res_pay = client.post(
@@ -355,22 +392,40 @@ assert res_pay.status_code == 201, f"Payment proof submit failed: {res_pay.data}
 pay_id = res_pay.get_json()["payment_id"]
 screenshot_url = res_pay.get_json()["screenshot_url"]
 
-# Screenshot protected from unauthenticated & vendor access; visible to Admin
+# Pending Verification order is still hidden from rider pool and blocked from vendor processing
+avail_pending = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
+assert not any(o["id"] == upi_order_id for o in avail_pending), "Pending Verification UPI order must not appear in rider pool"
+
+# Screenshot protected from unauthenticated & unrelated vendor access; visible to order's vendor and Admin
 assert client.get(screenshot_url).status_code == 401
-assert client.get(screenshot_url, headers=vendor_headers).status_code == 403
+assert client.get(screenshot_url, headers=other_vendor_headers).status_code == 403
+assert client.get(screenshot_url, headers=vendor_headers).status_code == 200
 assert client.get(screenshot_url, headers=headers).status_code == 200
 
-# Vendor cannot confirm payment; Admin confirms payment
+# Admin payment route remains Admin-only; unrelated vendor cannot accept another shop's payment; order's vendor CAN accept via /api/vendor/payments
 assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=vendor_headers).status_code == 403
-res_confirm = client.post(f"/api/admin/payments/{pay_id}/confirm", headers=headers)
+assert client.post(f"/api/vendor/payments/{pay_id}/confirm", headers=other_vendor_headers).status_code == 403
+vendor_pays_list = client.get("/api/vendor/payments", headers=vendor_headers).get_json()
+assert any(p["id"] == pay_id for p in vendor_pays_list)
+res_confirm = client.post(f"/api/vendor/payments/{pay_id}/confirm", headers=vendor_headers)
 assert res_confirm.status_code == 200 and res_confirm.get_json()["payment_status"] == "PAID"
 
 # Duplicate confirmation blocked
 assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=headers).status_code == 409
 
-# Vendor can now move paid order to Packed/Out for Delivery without overwriting UPI payment_status
-res_pack = client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Out for Delivery"})
+# Vendor can now move paid order to Packed without overwriting UPI payment_status
+res_pack = client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Packed"})
 assert res_pack.status_code == 200 and res_pack.get_json()["payment_status"] == "Paid"
+
+# Delivery Partner can now see, accept, and deliver the verified UPI order without overwriting payment_status to COD
+avail_after = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
+assert any(o["id"] == upi_order_id for o in avail_after), "Verified UPI order should appear in rider pool"
+assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": upi_order_id}).status_code == 200
+assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": upi_order_id, "status": "Out for Delivery"}).status_code == 200
+assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": upi_order_id, "status": "Delivered"}).status_code == 200
+with app.app_context():
+    delivered_upi = get_db().execute("SELECT order_status, payment_status, payment_verified FROM orders WHERE id = ?", (upi_order_id,)).fetchone()
+    assert delivered_upi["order_status"] == "Delivered" and delivered_upi["payment_status"] == "Paid" and delivered_upi["payment_verified"] == 1
 
 # Rejection & resubmission + duplicate UTR prevention
 res_upi_ord2 = client.post("/api/orders", json=upi_order_payload)
@@ -390,15 +445,108 @@ assert res_pay2.status_code == 201
 pay_id2 = res_pay2.get_json()["payment_id"]
 assert client.post(f"/api/admin/payments/{pay_id2}/reject", headers=headers, json={"rejection_reason": "Amount mismatch"}).status_code == 200
 
-# Resubmit after rejection works
+# Resubmit after rejection works, and Admin can also confirm payment
 res_resub = client.post(
     "/api/payments/submit",
     data={"order_id": upi_order_id2, "transaction_id": "UTR1122334466", "screenshot": (io.BytesIO(PNG_BYTES), "pay3.png")},
     content_type="multipart/form-data"
 )
 assert res_resub.status_code == 201
+pay_id3 = res_resub.get_json()["payment_id"]
+res_admin_confirm = client.post(f"/api/admin/payments/{pay_id3}/confirm", headers=headers)
+assert res_admin_confirm.status_code == 200 and res_admin_confirm.get_json()["payment_status"] == "PAID"
 print(f"✓ Online UPI QR Approval, Proof Submission, Admin Verification & Security: Passed ({upi_order_id}, {upi_order_id2})")
 
+# 16. WhatsApp Order Notification Integration (whatsapp-web.js service bridge)
+app.config["TESTING"] = True
+app.config["WHATSAPP_TEST_SYNC"] = True
+wa_sent_messages = []
+orig_wa_post = app_module._post_whatsapp_service_message
+def _mock_wa_post(phone, message, order_id=None, event_type=None):
+    wa_sent_messages.append({
+        "phone": phone,
+        "message": message,
+        "order_id": order_id,
+        "event_type": event_type,
+    })
+    return True, None
+
+app_module._post_whatsapp_service_message = _mock_wa_post
+try:
+    with app.app_context():
+        get_db().execute(
+            "INSERT OR REPLACE INTO users (id, email, full_name, phone, role) VALUES (?, ?, ?, ?, 'customer')",
+            ("wa-test-cust", "wacust@example.com", "Rohan Shetty", "+919900112233")
+        )
+        get_db().commit()
+
+    # COD order should resolve registered phone from users table (+919900112233) and send branded MAXMARKET WhatsApp message
+    res_wa_cod = client.post("/api/orders", json={
+        "customer_name": "Rohan Shetty",
+        "customer_email": "wacust@example.com",
+        "customer_phone": "9111122222",
+        "delivery_address": "Main Road, Moodbidri",
+        "delivery_city": "Moodbidri",
+        "payment_method": "Cash on Delivery (COD)",
+        "items": [{"id": order_item["id"], "quantity": 1}]
+    })
+    assert res_wa_cod.status_code == 201, f"WA COD order failed: {res_wa_cod.data}"
+    wa_cod_id = res_wa_cod.get_json()["order_id"]
+    assert len(wa_sent_messages) == 1
+    placed_msg = wa_sent_messages[-1]
+    assert placed_msg["phone"] == "+919900112233", f"Expected registered user phone, got {placed_msg['phone']}"
+    assert placed_msg["event_type"] == "placed"
+    for expected_token in ("MAXMARKET", "Rohan Shetty", wa_cod_id, order_item["name"], "Cash on Delivery (COD)", "Confirmed"):
+        assert expected_token in placed_msg["message"], f"Missing '{expected_token}' in WhatsApp message"
+
+    # Order lifecycle status updates: Confirmed -> Packed -> Out for Delivery -> Delivered, plus Cancelled
+    for st, expected_phrase in [
+        ("Confirmed", "Order Confirmed"),
+        ("Packed", "Being Prepared"),
+        ("Out for Delivery", "Out for Delivery"),
+        ("Delivered", "Completed & Delivered"),
+    ]:
+        res_st = client.put(f"/api/orders/{wa_cod_id}/status", headers=headers, json={"status": st})
+        assert res_st.status_code == 200
+        assert expected_phrase in wa_sent_messages[-1]["message"]
+
+    # UPI order placement + payment confirmation + cancellation notifications
+    res_wa_upi = client.post("/api/orders", json={
+        "customer_name": "Rohan Shetty",
+        "customer_email": "wacust@example.com",
+        "customer_phone": "+919900112233",
+        "delivery_address": "Main Road, Moodbidri",
+        "delivery_city": "Moodbidri",
+        "payment_method": "Online Payment (UPI)",
+        "items": [{"id": order_item["id"], "quantity": 1}]
+    })
+    assert res_wa_upi.status_code == 201
+    wa_upi_id = res_wa_upi.get_json()["order_id"]
+    assert "Online Payment (UPI)" in wa_sent_messages[-1]["message"]
+
+    res_wa_pay = client.post(
+        "/api/payments/submit",
+        data={"order_id": wa_upi_id, "transaction_id": "UTRWA88776655", "screenshot": (io.BytesIO(PNG_BYTES), "wa.png")},
+        content_type="multipart/form-data"
+    )
+    assert res_wa_pay.status_code == 201
+    wa_pay_id = res_wa_pay.get_json()["payment_id"]
+    assert client.post(f"/api/vendor/payments/{wa_pay_id}/confirm", headers=vendor_headers).status_code == 200
+    assert "UTRWA88776655" in wa_sent_messages[-1]["message"]
+
+    assert client.put(f"/api/orders/{wa_upi_id}/status", headers=headers, json={"status": "Cancelled"}).status_code == 200
+    assert "Order Cancelled" in wa_sent_messages[-1]["message"]
+
+    # WhatsApp status endpoint degrades gracefully when service is offline
+    res_wa_status = client.get("/api/whatsapp/status")
+    assert res_wa_status.status_code == 200
+    print(f"✓ WhatsApp Order Confirmation & Status Updates ({len(wa_sent_messages)} notifications verified): Passed")
+finally:
+    app_module._post_whatsapp_service_message = orig_wa_post
+    app.config["WHATSAPP_TEST_SYNC"] = False
+    app.config["TESTING"] = False
+
 print("==================================================")
-print("  ALL 15 TESTS PASSED PERFECTLY!")
+print("  ALL 16 TESTS PASSED PERFECTLY!")
 print("==================================================")
+_tmp_dir.cleanup()
