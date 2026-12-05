@@ -125,7 +125,8 @@ order_payload = {
         }
     ]
 }
-res_order = client.post("/api/orders", json=order_payload)
+assert client.post("/api/orders", json=order_payload).status_code == 401, "Guest order should require sign-in"
+res_order = client.post("/api/orders", headers=headers, json=order_payload)
 assert res_order.status_code == 201, f"Order placement failed: {res_order.data}"
 order_result = res_order.get_json()
 order_id = order_result["order_id"]
@@ -285,7 +286,7 @@ try:
         "delivery_city": "Mumbai",
         "items": [{"id": order_item["id"], "quantity": 1}]
     }
-    res_receipt = client.post("/api/orders", json=receipt_payload)
+    res_receipt = client.post("/api/orders", headers=headers, json=receipt_payload)
     assert res_receipt.status_code == 201, f"Order receipt test failed: {res_receipt.data}"
     rec_data = res_receipt.get_json()
     assert rec_data["confirmation_email_sent"] is False
@@ -352,7 +353,7 @@ upi_order_payload = {
 # Unapproved second vendor UPI order must fail without decrementing stock
 second_vendor_prod = next(p for p in products if p["vendor_id"] != order_item["vendor_id"])
 stock_before_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
-res_unapproved_ord = client.post("/api/orders", json={
+res_unapproved_ord = client.post("/api/orders", headers=headers, json={
     **upi_order_payload,
     "items": [{"id": second_vendor_prod["id"], "quantity": 1}]
 })
@@ -360,7 +361,7 @@ assert res_unapproved_ord.status_code == 400
 stock_after_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
 assert stock_after_fail == stock_before_fail, "Failed UPI order must not decrement product stock"
 
-res_upi_ord = client.post("/api/orders", json=upi_order_payload)
+res_upi_ord = client.post("/api/orders", headers=headers, json=upi_order_payload)
 assert res_upi_ord.status_code == 201, f"UPI order creation failed: {res_upi_ord.data}"
 upi_ord = res_upi_ord.get_json()
 assert upi_ord["payment_status"] == "Awaiting Payment" and upi_ord["is_static_qr"] is True
@@ -385,6 +386,7 @@ assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={
 # Customer submits payment proof
 res_pay = client.post(
     "/api/payments/submit",
+    headers=headers,
     data={"order_id": upi_order_id, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "pay.png")},
     content_type="multipart/form-data"
 )
@@ -428,16 +430,18 @@ with app.app_context():
     assert delivered_upi["order_status"] == "Delivered" and delivered_upi["payment_status"] == "Paid" and delivered_upi["payment_verified"] == 1
 
 # Rejection & resubmission + duplicate UTR prevention
-res_upi_ord2 = client.post("/api/orders", json=upi_order_payload)
+res_upi_ord2 = client.post("/api/orders", headers=headers, json=upi_order_payload)
 upi_order_id2 = res_upi_ord2.get_json()["order_id"]
 assert client.post(
     "/api/payments/submit",
+    headers=headers,
     data={"order_id": upi_order_id2, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "dup.png")},
     content_type="multipart/form-data"
 ).status_code == 409
 
 res_pay2 = client.post(
     "/api/payments/submit",
+    headers=headers,
     data={"order_id": upi_order_id2, "transaction_id": "UTR1122334455", "screenshot": (io.BytesIO(PNG_BYTES), "pay2.png")},
     content_type="multipart/form-data"
 )
@@ -448,6 +452,7 @@ assert client.post(f"/api/admin/payments/{pay_id2}/reject", headers=headers, jso
 # Resubmit after rejection works, and Admin can also confirm payment
 res_resub = client.post(
     "/api/payments/submit",
+    headers=headers,
     data={"order_id": upi_order_id2, "transaction_id": "UTR1122334466", "screenshot": (io.BytesIO(PNG_BYTES), "pay3.png")},
     content_type="multipart/form-data"
 )
@@ -481,7 +486,7 @@ try:
         get_db().commit()
 
     # COD order should resolve registered phone from users table (+919900112233) and send branded MAXMARKET WhatsApp message
-    res_wa_cod = client.post("/api/orders", json={
+    res_wa_cod = client.post("/api/orders", headers=headers, json={
         "customer_name": "Rohan Shetty",
         "customer_email": "wacust@example.com",
         "customer_phone": "9111122222",
@@ -511,7 +516,7 @@ try:
         assert expected_phrase in wa_sent_messages[-1]["message"]
 
     # UPI order placement + payment confirmation + cancellation notifications
-    res_wa_upi = client.post("/api/orders", json={
+    res_wa_upi = client.post("/api/orders", headers=headers, json={
         "customer_name": "Rohan Shetty",
         "customer_email": "wacust@example.com",
         "customer_phone": "+919900112233",
@@ -526,6 +531,7 @@ try:
 
     res_wa_pay = client.post(
         "/api/payments/submit",
+        headers=headers,
         data={"order_id": wa_upi_id, "transaction_id": "UTRWA88776655", "screenshot": (io.BytesIO(PNG_BYTES), "wa.png")},
         content_type="multipart/form-data"
     )

@@ -17,6 +17,7 @@
   let firebaseUser = null;
   let currentUserProfile = null;
   let vendorStatusData = null;
+  let riderStatusData = null;
   let area = localStorage.getItem('mm-area') || 'Moodbidri, Mangaluru';
   let liked = JSON.parse(localStorage.getItem('mm-wishlist') || '[]').map(String);
   let cart = JSON.parse(localStorage.getItem('mm-cart') || '[]');
@@ -43,9 +44,21 @@
   }
 
   function addToCart(product, quantity = 1, showToast = true) {
-    const existing = cart.find(item => item.id === product.id);
+    const avail = Number(product.stock_quantity ?? 99);
+    if (product.status === 'out_of_stock' || avail <= 0) {
+      toast(`Sorry, "${product.name}" is currently out of stock.`);
+      return false;
+    }
+    const existing = cart.find(item => String(item.id) === String(product.id));
     if (existing) {
-      existing.quantity = (existing.quantity || 1) + quantity;
+      const nextQty = (existing.quantity || 1) + quantity;
+      if (nextQty > avail) {
+        existing.quantity = avail;
+        updateCartUI();
+        toast(`Only ${avail} unit(s) of "${product.name}" available in stock.`);
+        return true;
+      }
+      existing.quantity = nextQty;
     } else {
       cart.push({
         id: product.id,
@@ -54,16 +67,63 @@
         unit: product.unit || 'piece',
         image_url: product.image_url || '',
         vendor_name: product.vendors?.name || product.vendor_name || 'Local Shop',
-        quantity: quantity
+        quantity: Math.min(quantity, avail)
       });
     }
     updateCartUI();
     if (showToast) toast(`Added "${product.name}" to cart (Cash on Delivery)`);
+    return true;
+  }
+
+  function showCheckoutError(msg) {
+    const box = $('#checkoutErrorBox');
+    if (!box) return;
+    if (!msg) {
+      box.textContent = '';
+      box.classList.add('hidden');
+      return;
+    }
+    box.textContent = '⚠️ ' + msg;
+    box.classList.remove('hidden');
+  }
+
+  async function verifyCheckoutGpsUi(lat, lng) {
+    const st = $('#checkoutGpsStatus');
+    const clearBtn = $('#checkoutClearGpsBtn');
+    if (isNaN(lat) || isNaN(lng)) {
+      if (st) st.textContent = '';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      return;
+    }
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    if (st) st.textContent = 'Checking Moodbidri / Mangaluru delivery zone…';
+    try {
+      const chk = await window.mmApiFetch('/delivery/check-location', {
+        method: 'POST',
+        body: { latitude: lat, longitude: lng }
+      });
+      if (chk.allowed) {
+        if (st) st.innerHTML = `<span style="color:#16a34a;font-weight:700;">✅ In Delivery Range (${chk.distance_km} km from ${escapeHtml(chk.hub_name)})</span>`;
+      } else {
+        if (st) st.innerHTML = `<span style="color:#dc2626;font-weight:700;">❌ Out of Range (${chk.distance_km} km away, Max: ${chk.max_radius_km} km). Orders outside range are rejected unless cleared or updated.</span>`;
+      }
+    } catch {}
   }
 
   function renderCartModal() {
     const container = $('#cartItemsContainer');
     if (!container) return;
+    showCheckoutError('');
+
+    // Drop stale cart entries if catalog is already loaded
+    if (products.length && cart.length) {
+      const validIds = new Set(products.map(p => String(p.id)));
+      const cleaned = cart.filter(item => validIds.has(String(item.id)));
+      if (cleaned.length !== cart.length) {
+        cart = cleaned;
+        updateCartUI();
+      }
+    }
 
     if (!cart.length) {
       container.innerHTML = `
@@ -166,6 +226,30 @@
         $('#checkoutLatInput').value = currentUserProfile.latitude;
         $('#checkoutLngInput').value = currentUserProfile.longitude;
       }
+    } else {
+      const lastPhone = localStorage.getItem('mm-last-phone');
+      if (lastPhone && $('#codCustomerPhone') && !$('#codCustomerPhone').value) {
+        $('#codCustomerPhone').value = lastPhone;
+      }
+    }
+
+    const activeLat = parseFloat($('#checkoutLatInput')?.value || savedLocation.latitude);
+    const activeLng = parseFloat($('#checkoutLngInput')?.value || savedLocation.longitude);
+    if (!isNaN(activeLat) && !isNaN(activeLng)) {
+      if ($('#checkoutLatInput') && !$('#checkoutLatInput').value) $('#checkoutLatInput').value = activeLat;
+      if ($('#checkoutLngInput') && !$('#checkoutLngInput').value) $('#checkoutLngInput').value = activeLng;
+      verifyCheckoutGpsUi(activeLat, activeLng);
+    } else {
+      if ($('#checkoutGpsStatus')) $('#checkoutGpsStatus').textContent = 'Delivering in Moodbidri & Mangaluru (25 km COD zone). Optional: verify exact GPS.';
+      $('#checkoutClearGpsBtn')?.classList.add('hidden');
+    }
+
+    const placeBtn = $('#placeOrderBtn');
+    if (!firebaseUser) {
+      showCheckoutError('Please sign in to your account to place a Cash on Delivery order.');
+      if (placeBtn) placeBtn.innerHTML = 'Sign In to Place COD Order <span>→</span>';
+    } else if (placeBtn) {
+      placeBtn.innerHTML = 'Confirm Order — Pay Cash on Delivery <span>→</span>';
     }
     if (typeof refreshCheckoutPaymentMethodUI === 'function') {
       refreshCheckoutPaymentMethodUI();
@@ -249,6 +333,62 @@
         statusEl.textContent = '❌ ' + err.message;
       }
       renderCartModal();
+    }
+  }
+
+  // --- Rider Status & Delivery Portal Integration (Mirrors Vendor Flow) ---
+  async function checkRiderStatus() {
+    const email = currentUserProfile?.email || firebaseUser?.email || localStorage.getItem('mm-rider-email') || '';
+    if (!email) return;
+    try {
+      const res = await window.mmApiFetch(`/delivery-partner/request/status?email=${encodeURIComponent(email)}`);
+      riderStatusData = res;
+      updateRiderUI();
+    } catch (err) {
+      console.warn('Rider status check:', err.message);
+    }
+  }
+
+  function updateRiderUI() {
+    const isApproved = (currentUserProfile?.role === 'delivery_partner' || riderStatusData?.status === 'approved');
+    const isPending = (!isApproved && riderStatusData?.status === 'pending');
+    const isRejected = (!isApproved && riderStatusData?.status === 'rejected');
+
+    const reqBtn = $('#riderRequestBtn');
+    const openBtn = $('#openRiderPortalBtn');
+    const eyebrow = $('#riderCtaEyebrow');
+    const heading = $('#riderCtaHeading');
+    const sub = $('#riderCtaSub');
+
+    if (isApproved) {
+      const riderName = riderStatusData?.partner?.full_name || currentUserProfile?.full_name || 'Delivery Partner';
+      if (eyebrow) eyebrow.textContent = 'RIDER ACCESS GRANTED!';
+      if (heading) heading.innerHTML = `Welcome, <em>${escapeHtml(riderName)}</em>`;
+      if (sub) sub.innerHTML = `Your Delivery Partner account is approved for Moodbidri &amp; Mangaluru. Open the Rider Portal to claim <b>Cash on Delivery</b> jobs.`;
+      if (reqBtn) reqBtn.classList.add('hidden');
+      if (openBtn) {
+        openBtn.classList.remove('hidden');
+        openBtn.onclick = () => { location.href = '/delivery.html'; };
+      }
+    } else if (isPending) {
+      if (eyebrow) eyebrow.textContent = 'RIDER APPLICATION UNDER REVIEW';
+      if (heading) heading.textContent = 'Your Delivery Partner request is pending.';
+      if (sub) sub.textContent = 'Admin is reviewing your vehicle and license details. Once approved, you can sign in to the Rider Portal.';
+      if (reqBtn) {
+        reqBtn.textContent = '⏳ Pending Admin Approval';
+        reqBtn.disabled = true;
+      }
+      if (openBtn) openBtn.classList.add('hidden');
+    } else if (isRejected) {
+      if (eyebrow) eyebrow.textContent = 'RIDER APPLICATION STATUS';
+      if (heading) heading.textContent = 'Your previous rider request was declined.';
+      if (sub) sub.textContent = 'You can update your details and submit a new Delivery Partner access request.';
+      if (reqBtn) {
+        reqBtn.disabled = false;
+        reqBtn.innerHTML = 'Re-submit Rider Request <span>→</span>';
+        reqBtn.classList.remove('hidden');
+      }
+      if (openBtn) openBtn.classList.add('hidden');
     }
   }
 
@@ -1066,6 +1206,62 @@
     }
   });
 
+  // --- Delivery Partner (Rider) Access Request Dialog ---
+  $('#riderRequestBtn')?.addEventListener('click', () => {
+    if (firebaseUser?.email && $('#homeRiderEmail') && !$('#homeRiderEmail').value) {
+      $('#homeRiderEmail').value = firebaseUser.email;
+    }
+    if (currentUserProfile?.full_name && $('#homeRiderName') && !$('#homeRiderName').value) {
+      $('#homeRiderName').value = currentUserProfile.full_name;
+    }
+    if (currentUserProfile?.phone && $('#homeRiderPhone') && !$('#homeRiderPhone').value) {
+      $('#homeRiderPhone').value = currentUserProfile.phone;
+    }
+    openModal('#riderRequestDialog');
+  });
+  $('#closeRiderRequest')?.addEventListener('click', () => closeModal('#riderRequestDialog'));
+  $('#openRiderPortalBtn')?.addEventListener('click', () => { location.href = '/delivery.html'; });
+
+  $('#riderRequestForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('#submitHomeRiderBtn');
+    btn.disabled = true;
+    btn.textContent = 'Submitting Rider Request…';
+
+    const payload = {
+      full_name: $('#homeRiderName').value.trim(),
+      phone: $('#homeRiderPhone').value.trim(),
+      email: $('#homeRiderEmail').value.trim(),
+      vehicle_type: $('#homeRiderVehicleType').value,
+      vehicle_number: $('#homeRiderVehicleNum').value.trim(),
+      license_number: $('#homeRiderLicense').value.trim(),
+      emergency_contact: $('#homeRiderEmergency').value.trim(),
+      address: $('#homeRiderAddress').value.trim(),
+      area: $('#homeRiderArea').value.trim(),
+      city: $('#homeRiderCity').value.trim() || 'Moodbidri, Mangaluru',
+      availability: $('#homeRiderShift').value,
+      notes: $('#homeRiderNotes').value.trim()
+    };
+
+    try {
+      const res = await window.mmApiFetch('/delivery-partner/request', {
+        method: 'POST',
+        body: payload
+      });
+      if (payload.email) localStorage.setItem('mm-rider-email', payload.email);
+      $('#riderRequestForm').reset();
+      if ($('#homeRiderCity')) $('#homeRiderCity').value = 'Moodbidri, Mangaluru';
+      closeModal('#riderRequestDialog');
+      toast(res.message || 'Rider access request submitted for admin approval!');
+      await checkRiderStatus();
+    } catch (err) {
+      alert('Could not submit rider request: ' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = 'Submit Rider Request <span>→</span>';
+    }
+  });
+
   // --- Cart & Checkout (Cash on Delivery) Dialog Wiring ---
   $('#cartNav')?.addEventListener('click', () => {
     loadAvailableCouponChips();
@@ -1097,17 +1293,8 @@
           const lng = pos.coords.longitude;
           if ($('#checkoutLatInput')) $('#checkoutLatInput').value = lat.toFixed(6);
           if ($('#checkoutLngInput')) $('#checkoutLngInput').value = lng.toFixed(6);
-          try {
-            const chk = await window.mmApiFetch('/delivery/check-location', {
-              method: 'POST',
-              body: { latitude: lat, longitude: lng }
-            });
-            if (chk.allowed) {
-              if (st) st.innerHTML = `<span style="color:#16a34a;font-weight:700;">✅ In Delivery Range (${chk.distance_km} km from Hub)</span>`;
-            } else {
-              if (st) st.innerHTML = `<span style="color:#dc2626;font-weight:700;">❌ Out of Range (${chk.distance_km} km away, Max: ${chk.max_radius_km} km)</span>`;
-            }
-          } catch {}
+          savedLocation = { latitude: lat, longitude: lng, source: 'checkout_gps' };
+          await verifyCheckoutGpsUi(lat, lng);
         },
         err => { if (st) st.innerHTML = `<span style="color:#dc2626;">GPS Error: ${escapeHtml(err.message)}</span>`; },
         { enableHighAccuracy: true, timeout: 10000 }
@@ -1308,15 +1495,42 @@
     }
   });
 
+  if ($('#checkoutClearGpsBtn')) {
+    $('#checkoutClearGpsBtn').onclick = () => {
+      if ($('#checkoutLatInput')) $('#checkoutLatInput').value = '';
+      if ($('#checkoutLngInput')) $('#checkoutLngInput').value = '';
+      savedLocation = { latitude: null, longitude: null, source: null };
+      if ($('#checkoutGpsStatus')) $('#checkoutGpsStatus').textContent = 'GPS coordinates cleared. Using delivery address for Moodbidri / Mangaluru COD.';
+      $('#checkoutClearGpsBtn').classList.add('hidden');
+      showCheckoutError('');
+    };
+  }
   $('#checkoutForm')?.addEventListener('submit', async e => {
     e.preventDefault();
+    showCheckoutError('');
+    if (!firebaseUser) {
+      showCheckoutError('Please sign in to place a Cash on Delivery order.');
+      toast('Please sign in first to place an order.');
+      closeModal('#cartDialog');
+      openModal('#profileDialog');
+      return;
+    }
     if (!cart.length) {
+      showCheckoutError('Your cart is empty. Add items first.');
       toast('Your cart is empty. Add items first.');
       return;
     }
 
     const paymentMethod = getSelectedPaymentMethod();
     const isUpi = paymentMethod === 'Online Payment (UPI)';
+    const name = ($('#codCustomerName')?.value || '').trim();
+    const phone = ($('#codCustomerPhone')?.value || '').trim();
+    const addr = ($('#codCustomerAddress')?.value || '').trim();
+    if (!name || !phone || !addr) {
+      showCheckoutError('Please enter Recipient Name, Contact Phone, and Delivery Address.');
+      return;
+    }
+
     const placeBtn = $('#placeOrderBtn');
     placeBtn.disabled = true;
     placeBtn.textContent = isUpi ? 'Creating UPI Order…' : 'Placing Cash on Delivery Order…';
@@ -1325,13 +1539,13 @@
     const lngVal = parseFloat($('#checkoutLngInput')?.value);
 
     const orderPayload = {
-      customer_name: $('#codCustomerName').value.trim(),
-      customer_email: $('#codCustomerEmail')?.value.trim() || '',
-      customer_phone: $('#codCustomerPhone').value.trim(),
-      delivery_address: $('#codCustomerAddress').value.trim(),
-      delivery_area: $('#codCustomerArea').value.trim(),
-      delivery_city: $('#codCustomerCity').value.trim(),
-      notes: $('#codNotes').value.trim(),
+      customer_name: name,
+      customer_email: ($('#codCustomerEmail')?.value || '').trim(),
+      customer_phone: phone,
+      delivery_address: addr,
+      delivery_area: ($('#codCustomerArea')?.value || '').trim(),
+      delivery_city: ($('#codCustomerCity')?.value || '').trim() || 'Moodbidri, Mangaluru',
+      notes: ($('#codNotes')?.value || '').trim(),
       payment_method: paymentMethod,
       coupon_code: appliedCoupon ? appliedCoupon.code : '',
       delivery_latitude: !isNaN(latVal) ? latVal : (savedLocation.latitude ?? null),
@@ -1344,6 +1558,38 @@
         method: 'POST',
         body: orderPayload
       });
+
+      // Remember phone & order locally so View My Orders works immediately even for guest COD checkouts
+      try {
+        localStorage.setItem('mm-last-phone', phone);
+        if ($('#orderLookupPhone')) $('#orderLookupPhone').value = phone;
+        const existingLocal = JSON.parse(localStorage.getItem('mm-local-orders') || '[]');
+        const savedRecord = res.order || {
+          id: res.order_id,
+          customer_name: orderPayload.customer_name,
+          customer_phone: orderPayload.customer_phone,
+          delivery_address: orderPayload.delivery_address,
+          delivery_area: orderPayload.delivery_area,
+          delivery_city: orderPayload.delivery_city,
+          payment_method: res.payment_method || 'Cash on Delivery (COD)',
+          payment_status: 'Pending (COD on arrival)',
+          order_status: res.order_status || 'Pending',
+          subtotal_amount: res.subtotal_amount,
+          discount_amount: res.discount_amount || 0,
+          coupon_code: res.coupon_code || null,
+          total_amount: res.total_amount,
+          items: res.items || cart,
+          created_at: new Date().toISOString().slice(0, 19).replace('T', ' ')
+        };
+        const deduped = [savedRecord, ...existingLocal.filter(o => o.id !== savedRecord.id)].slice(0, 25);
+        localStorage.setItem('mm-local-orders', JSON.stringify(deduped));
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('maxmarket-orders');
+          ch.postMessage({ type: 'order-placed', orderId: savedRecord.id });
+          ch.close();
+        }
+        localStorage.setItem('mm-orders-signal', String(Date.now()));
+      } catch {}
 
       cart = [];
       appliedCoupon = null;
@@ -1373,7 +1619,8 @@
 
       await loadCatalog();
     } catch (err) {
-      alert('Order placement failed: ' + err.message);
+      showCheckoutError(err.message || 'Could not place COD order. Please check your details.');
+      toast('Order failed: ' + err.message);
     } finally {
       placeBtn.disabled = false;
       refreshCheckoutPaymentMethodUI();
@@ -1443,16 +1690,44 @@
   let loadedCustomerOrders = [];
 
   // --- Customer Orders History & Live Tracking ---
-  async function loadCustomerOrders(phone = '') {
+  async function loadCustomerOrders(phoneOrId = '') {
     const list = $('#ordersListContainer');
     if (!list) return;
     list.innerHTML = '<p class="muted">Loading live orders…</p>';
 
+    let localOrders = [];
+    try {
+      localOrders = JSON.parse(localStorage.getItem('mm-local-orders') || '[]');
+    } catch {}
+
     try {
       let endpoint = '/orders/my';
-      if (phone) endpoint += `?phone=${encodeURIComponent(phone)}`;
-      const orders = await window.mmApiFetch(endpoint);
-      loadedCustomerOrders = orders || [];
+      const q = (phoneOrId || '').trim();
+      if (q) {
+        endpoint += `?phone=${encodeURIComponent(q)}`;
+      } else if (!firebaseUser && localOrders.length) {
+        endpoint += `?order_ids=${encodeURIComponent(localOrders.map(o => o.id).join(','))}`;
+      }
+      const serverOrders = await window.mmApiFetch(endpoint);
+
+      // Merge live server orders with browser-saved orders (matching filter if provided)
+      const byId = new Map();
+      (serverOrders || []).forEach(o => byId.set(o.id, o));
+      const normQ = q.replace(/\D/g, '').slice(-10);
+      localOrders.forEach(o => {
+        if (!byId.has(o.id)) {
+          if (!q) {
+            byId.set(o.id, o);
+          } else {
+            const normPhone = String(o.customer_phone || '').replace(/\D/g, '').slice(-10);
+            if (String(o.id || '').toUpperCase() === q.toUpperCase() || (normQ && normPhone.includes(normQ))) {
+              byId.set(o.id, o);
+            }
+          }
+        }
+      });
+
+      loadedCustomerOrders = [...byId.values()].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
 
       if (!loadedCustomerOrders.length) {
         list.innerHTML = `
@@ -1515,8 +1790,9 @@
   }
 
   function openMyOrdersModal() {
-    if (currentUserProfile?.phone && $('#orderLookupPhone')) {
-      $('#orderLookupPhone').value = currentUserProfile.phone;
+    const preferredPhone = currentUserProfile?.phone || localStorage.getItem('mm-last-phone') || '';
+    if ($('#orderLookupPhone') && !$('#orderLookupPhone').value.trim() && preferredPhone) {
+      $('#orderLookupPhone').value = preferredPhone;
     }
     openModal('#myOrdersDialog');
     loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
@@ -1529,6 +1805,26 @@
     toast('Refreshing live order status…');
     loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
   });
+
+  // Live sync Customer Orders modal when Rider or Admin/Vendor updates delivery status
+  if (typeof BroadcastChannel !== 'undefined') {
+    const custOrderCh = new BroadcastChannel('maxmarket-orders');
+    custOrderCh.onmessage = () => {
+      if ($('#myOrdersDialog')?.open) {
+        loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+      }
+    };
+  }
+  window.addEventListener('storage', e => {
+    if (e.key === 'mm-orders-signal' && $('#myOrdersDialog')?.open) {
+      loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+    }
+  });
+  setInterval(() => {
+    if ($('#myOrdersDialog')?.open && !document.hidden) {
+      loadCustomerOrders($('#orderLookupPhone')?.value.trim() || '');
+    }
+  }, 6000);
 
   // --- Product Preview Modal ---
   function previewProduct(id) {
@@ -2942,6 +3238,7 @@
   initWishlistAndCompare();
   loadCatalog();
   checkVendorStatus();
+  checkRiderStatus();
 
   // Initialize AI Integrations
   renderRecentlyViewedShelf();

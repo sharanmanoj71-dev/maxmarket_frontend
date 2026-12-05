@@ -646,17 +646,34 @@ function renderOrders() {
             <span class="muted" style="font-size:12px;">Placed on: ${new Date(o.created_at).toLocaleString()}</span>
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            ${o.order_status === 'Pending' && upiPaid ? `
+              <button type="button" onclick="updateOrderStatus('${o.id}', 'Confirmed')" style="background:#16a34a;color:#fff;border:0;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;margin:0;">
+                ✅ Confirm &amp; Notify Riders
+              </button>
+            ` : ''}
             <label style="font-size:12px;font-weight:700;">Status:</label>
             <select class="order-status-select" onchange="updateOrderStatus('${o.id}', this.value)">
               <option value="Pending" ${o.order_status === 'Pending' ? 'selected' : ''}>Pending</option>
               <option value="Confirmed" ${o.order_status === 'Confirmed' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Confirmed</option>
               <option value="Packed" ${o.order_status === 'Packed' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Packed</option>
+              <option value="Ready for Pickup" ${o.order_status === 'Ready for Pickup' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Ready for Pickup</option>
+              ${o.order_status === 'Assigned' ? '<option value="Assigned" selected disabled>Assigned to Rider</option>' : ''}
               <option value="Out for Delivery" ${o.order_status === 'Out for Delivery' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Out for Delivery</option>
               <option value="Delivered" ${o.order_status === 'Delivered' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>${isUpi ? 'Delivered' : 'Delivered (Cash Collected)'}</option>
               <option value="Cancelled" ${o.order_status === 'Cancelled' ? 'selected' : ''}>Cancelled</option>
             </select>
           </div>
         </div>
+        ${o.delivery_partner_name ? `
+          <div style="background:#e0f2fe;color:#0369a1;padding:8px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <span>🛵 Delivery Partner: ${escapeHtml(o.delivery_partner_name)}${o.delivery_partner_phone ? ' (' + escapeHtml(o.delivery_partner_phone) + ')' : ''}</span>
+            <span style="font-weight:600;color:#0c4a6e;">
+              ${o.accepted_at ? `Accepted: ${escapeHtml(o.accepted_at.slice(5, 16))}` : ''}
+              ${o.picked_up_at ? ` · Picked Up: ${escapeHtml(o.picked_up_at.slice(5, 16))}` : ''}
+              ${o.delivered_at ? ` · Delivered: ${escapeHtml(o.delivered_at.slice(5, 16))}` : ''}
+            </span>
+          </div>
+        ` : ''}
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;padding:12px;border-radius:8px;font-size:13px;margin-bottom:10px;">
           <div>
@@ -716,6 +733,14 @@ window.updateOrderStatus = async function (orderId, newStatus) {
     const order = orders.find(x => x.id === orderId);
     if (order) order.order_status = newStatus;
     renderOrders();
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('maxmarket-orders');
+        ch.postMessage({ type: 'order-status-updated', orderId, status: newStatus });
+        ch.close();
+      }
+      localStorage.setItem('mm-orders-signal', String(Date.now()));
+    } catch {}
     alert(`Order ${orderId} updated to ${newStatus}`);
   } catch (err) {
     renderOrders();
@@ -749,53 +774,111 @@ function renderProducts() {
   `).join('') || '<div class="empty-state">No products found.</div>';
 }
 
+async function compressImageIfNeeded(file) {
+  if (!file || !file.type?.startsWith('image/') || file.size <= 700 * 1024 || file.type === 'image/svg+xml') {
+    return file;
+  }
+  return new Promise(resolve => {
+    const img = new Image();
+    const objUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const maxDim = 1200;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        canvas.toBlob(blob => {
+          URL.revokeObjectURL(objUrl);
+          if (blob && blob.size < file.size) {
+            resolve(new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }));
+          } else {
+            resolve(file);
+          }
+        }, 'image/jpeg', 0.82);
+      } catch {
+        URL.revokeObjectURL(objUrl);
+        resolve(file);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(file); };
+    img.src = objUrl;
+  });
+}
+
+async function uploadImageFile(file) {
+  const ready = await compressImageIfNeeded(file);
+  const fd = new FormData();
+  fd.append('file', ready);
+  const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
+  return up.url;
+}
+
 // Add Product
 $('addProductBtn').onclick = async () => {
   const name = $('productName').value.trim();
   const category_id = $('productCategory').value;
   const vendor_id = (isVendorView && currentVendorShop) ? currentVendorShop.id : $('productVendor').value;
-  const price = $('price').value;
+  const priceRaw = $('price').value;
 
-  if (!name || !category_id || !vendor_id || !price) {
-    return msg('productMsg', 'Product name, category, and price are required.');
+  if (!name || !category_id || !vendor_id || priceRaw === '') {
+    return msg('productMsg', 'Product name, category, vendor, and price are required.');
   }
 
-  let image_url = selectedGoogleImageUrl || null;
-  const file = $('productImage').files[0] || $('productCamera').files[0];
-  if (file) {
-    const fd = new FormData();
-    fd.append('file', file);
-    try {
-      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
-      image_url = up.url;
-    } catch (err) {
-      return msg('productMsg', 'Image upload failed: ' + err.message);
-    }
-  }
-
-  const payload = {
-    name,
-    category_id,
-    vendor_id,
-    subcategory: $('subcategory').value.trim(),
-    description: $('productDescription').value.trim(),
-    price: Number(price || 0),
-    stock_quantity: Number($('stock').value || 10),
-    unit: $('unit').value,
-    image_url: image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
-    status: 'active'
-  };
+  const btn = $('addProductBtn');
+  btn.disabled = true;
+  btn.textContent = 'Uploading & Saving…';
 
   try {
+    let image_url = selectedGoogleImageUrl || null;
+    const file = $('productImage').files[0] || $('productCamera').files[0];
+    if (file) {
+      try {
+        image_url = await uploadImageFile(file);
+      } catch (err) {
+        return msg('productMsg', 'Image upload failed: ' + err.message);
+      }
+    }
+
+    const catObj = categories.find(c => String(c.id) === String(category_id));
+    const venObj = (isVendorView && currentVendorShop) ? currentVendorShop : vendors.find(v => String(v.id) === String(vendor_id));
+    const stockRaw = $('stock').value;
+    const payload = {
+      name,
+      category_id,
+      category_name: catObj?.name || '',
+      vendor_id,
+      vendor_name: venObj?.name || '',
+      subcategory: $('subcategory').value.trim(),
+      description: $('productDescription').value.trim(),
+      price: Math.max(0, Number(priceRaw || 0)),
+      stock_quantity: stockRaw === '' ? 10 : Math.max(0, Math.round(Number(stockRaw))),
+      unit: $('unit').value,
+      image_url: image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
+      status: 'active'
+    };
+
     await window.mmApiFetch('/products', { method: 'POST', body: payload });
     msg('productMsg', 'Product saved to catalog.', true);
-    ['productName', 'subcategory', 'price', 'stock', 'productDescription', 'productImage', 'productCamera'].forEach(id => $(id).value = '');
+    ['productName', 'subcategory', 'price', 'stock', 'productDescription', 'productImage', 'productCamera'].forEach(id => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
     selectedGoogleImageUrl = '';
-    showSelectedProductImage('');
+    if (typeof showSelectedProductImage === 'function') showSelectedProductImage('');
     await loadAll();
     showPage('home');
   } catch (err) {
     msg('productMsg', 'Product save failed: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Upload & Save Product to Catalog';
   }
 };
 
@@ -851,11 +934,8 @@ window.saveProduct = async id => {
   let image_url = p.image_url;
   const file = $('ep_image').files[0];
   if (file) {
-    const fd = new FormData();
-    fd.append('file', file);
     try {
-      const up = await window.mmApiFetch('/upload', { method: 'POST', body: fd });
-      image_url = up.url;
+      image_url = await uploadImageFile(file);
     } catch (err) {
       return alert('Image upload failed: ' + err.message);
     }
@@ -869,8 +949,8 @@ window.saveProduct = async id => {
         category_id: $('ep_category').value,
         vendor_id: isVendorView ? currentVendorShop.id : ($('ep_vendor')?.value || p.vendor_id),
         subcategory: $('ep_sub').value.trim(),
-        price: Number($('ep_price').value || 0),
-        stock_quantity: Number($('ep_stock').value || 0),
+        price: Math.max(0, Number($('ep_price').value || 0)),
+        stock_quantity: Math.max(0, Math.round(Number($('ep_stock').value || 0))),
         unit: $('ep_unit').value,
         description: $('ep_desc').value.trim(),
         image_url: image_url
@@ -1748,6 +1828,22 @@ window.closeModal = function () {
   $('modalContent').innerHTML = '';
 };
 $('modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+
+// Cross-tab live sync for incoming COD orders & rider job claims
+if (typeof BroadcastChannel !== 'undefined') {
+  const adminOrderCh = new BroadcastChannel('maxmarket-orders');
+  adminOrderCh.onmessage = () => {
+    if ($('appView') && !$('appView').classList.contains('hidden')) loadAll();
+  };
+}
+window.addEventListener('storage', e => {
+  if (e.key === 'mm-orders-signal' && $('appView') && !$('appView').classList.contains('hidden')) loadAll();
+});
+setInterval(() => {
+  if ($('appView') && !$('appView').classList.contains('hidden') && currentTab === 'orders' && !document.hidden) {
+    loadAll();
+  }
+}, 8000);
 
 // Run
 init();

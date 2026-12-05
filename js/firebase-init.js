@@ -23,7 +23,12 @@
       return window.sessionStorage.getItem('mm_admin_token');
     }
     const current = window.mmFirebaseAuth?.currentUser;
-    return current ? await current.getIdToken() : null;
+    if (!current) return null;
+    try {
+      return await current.getIdToken();
+    } catch {
+      return null;
+    }
   };
 
   window.mmApiFetch = async function (endpoint, options = {}) {

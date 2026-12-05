@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import uuid
@@ -1243,20 +1244,15 @@ def verify_firebase_id_token(id_token):
         rider_id = id_token.replace("DELIVERY_TOKEN_", "").strip()
         conn = sqlite3.connect(DATABASE_PATH)
         conn.row_factory = sqlite3.Row
-        u = conn.execute("SELECT * FROM users WHERE id = ?", (rider_id,)).fetchone()
+        u = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'delivery_partner'", (rider_id,)).fetchone()
         conn.close()
-        if u:
-            return {
-                "uid": u["id"],
-                "email": u["email"],
-                "name": u["full_name"],
-                "phone": u["phone"],
-                "role": "delivery_partner"
-            }
+        if not u:
+            return None
         return {
-            "uid": rider_id,
-            "email": f"{rider_id}@maxmarket.local",
-            "name": "Delivery Partner",
+            "uid": u["id"],
+            "email": u["email"],
+            "name": u["full_name"],
+            "phone": u["phone"],
             "role": "delivery_partner"
         }
 
@@ -2541,11 +2537,24 @@ def handle_products():
     if not user or user["role"] not in ["admin", "vendor"]:
         return jsonify({"error": "Admin or Vendor role required"}), 403
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
-    category_id = data.get("category_id")
-    vendor_id = data.get("vendor_id")
-    price = float(data.get("price") or 0.0)
+    category_id = (data.get("category_id") or "").strip()
+    vendor_id = (data.get("vendor_id") or "").strip()
+
+    try:
+        raw_price = data.get("price")
+        price = float(raw_price) if raw_price not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid numeric price."}), 400
+    if price < 0:
+        return jsonify({"error": "Product price cannot be negative."}), 400
+
+    try:
+        raw_stock = data.get("stock_quantity")
+        stock_quantity = 10 if raw_stock in (None, "") else max(0, int(round(float(raw_stock))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid stock quantity."}), 400
 
     # If vendor is creating product, auto-assign their own vendor_id
     if user["role"] == "vendor" and user.get("vendor"):
@@ -2554,24 +2563,59 @@ def handle_products():
     if not name or not category_id or not vendor_id:
         return jsonify({"error": "Product name, category, and vendor are required"}), 400
 
+    # Validate foreign keys (and reconcile newly-approved shops/categories across serverless instances)
+    cat_row = db.execute("SELECT id FROM categories WHERE id = ?", (category_id,)).fetchone()
+    if not cat_row and data.get("category_name"):
+        cat_name = str(data.get("category_name")).strip()
+        by_name = db.execute("SELECT id FROM categories WHERE lower(name) = lower(?)", (cat_name,)).fetchone()
+        if by_name:
+            category_id = by_name["id"]
+            cat_row = by_name
+        elif cat_name:
+            db.execute(
+                "INSERT OR IGNORE INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)",
+                (category_id, cat_name, f"{cat_name} products", "📦")
+            )
+            cat_row = db.execute("SELECT id FROM categories WHERE id = ?", (category_id,)).fetchone()
+    if not cat_row:
+        return jsonify({"error": "Selected category not found. Please refresh and choose a valid category."}), 400
+
+    ven_row = db.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not ven_row and data.get("vendor_name"):
+        ven_name = str(data.get("vendor_name")).strip()
+        if ven_name:
+            db.execute("""
+                INSERT OR IGNORE INTO vendors (id, owner_user_id, name, owner_name, email, city, status)
+                VALUES (?, ?, ?, ?, ?, 'Moodbidri, Mangaluru', 'active')
+            """, (vendor_id, user.get("uid"), ven_name, user.get("full_name") or ven_name, user.get("email") or ""))
+            ven_row = db.execute("SELECT id FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    if not ven_row:
+        return jsonify({"error": "Selected vendor shop not found. Please refresh the portal and try again."}), 400
+
     prod_id = "prod-" + str(uuid.uuid4())[:8]
-    db.execute("""
-        INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        prod_id,
-        vendor_id,
-        category_id,
-        name,
-        data.get("subcategory", ""),
-        data.get("description", ""),
-        price,
-        int(data.get("stock_quantity") or 10),
-        data.get("unit", "piece"),
-        data.get("image_url", ""),
-        data.get("status", "active")
-    ))
-    db.commit()
+    try:
+        db.execute("""
+            INSERT INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            prod_id,
+            vendor_id,
+            category_id,
+            name,
+            (data.get("subcategory") or "").strip(),
+            (data.get("description") or "").strip(),
+            price,
+            stock_quantity,
+            (data.get("unit") or "piece").strip() or "piece",
+            data.get("image_url") or "",
+            data.get("status") or ("out_of_stock" if stock_quantity == 0 else "active")
+        ))
+        db.commit()
+    except sqlite3.IntegrityError as ie:
+        return jsonify({"error": f"Could not save product due to invalid reference: {ie}"}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Could not save product: {exc}"}), 500
+
     return jsonify({"message": "Product created successfully", "id": prod_id}), 201
 
 @app.route("/api/products/<id>", methods=["GET", "PUT", "DELETE"])
@@ -2615,35 +2659,47 @@ def handle_single_product(id):
         return jsonify({"message": "Product deleted successfully"})
 
     # PUT
-    data = request.get_json() or {}
-    db.execute("""
-        UPDATE products
-        SET name = coalesce(?, name),
-            category_id = coalesce(?, category_id),
-            vendor_id = coalesce(?, vendor_id),
-            subcategory = coalesce(?, subcategory),
-            description = coalesce(?, description),
-            price = coalesce(?, price),
-            stock_quantity = coalesce(?, stock_quantity),
-            unit = coalesce(?, unit),
-            image_url = coalesce(?, image_url),
-            status = coalesce(?, status),
-            updated_at = datetime('now')
-        WHERE id = ?
-    """, (
-        data.get("name"),
-        data.get("category_id"),
-        row["vendor_id"] if user["role"] == "vendor" else data.get("vendor_id"),
-        data.get("subcategory"),
-        data.get("description"),
-        float(data["price"]) if "price" in data and data["price"] is not None else None,
-        int(data["stock_quantity"]) if "stock_quantity" in data and data["stock_quantity"] is not None else None,
-        data.get("unit"),
-        data.get("image_url"),
-        data.get("status"),
-        id
-    ))
-    db.commit()
+    data = request.get_json(silent=True) or {}
+    try:
+        price_val = float(data["price"]) if data.get("price") not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid numeric price."}), 400
+    try:
+        stock_val = max(0, int(round(float(data["stock_quantity"])))) if data.get("stock_quantity") not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Please enter a valid stock quantity."}), 400
+
+    try:
+        db.execute("""
+            UPDATE products
+            SET name = coalesce(?, name),
+                category_id = coalesce(?, category_id),
+                vendor_id = coalesce(?, vendor_id),
+                subcategory = coalesce(?, subcategory),
+                description = coalesce(?, description),
+                price = coalesce(?, price),
+                stock_quantity = coalesce(?, stock_quantity),
+                unit = coalesce(?, unit),
+                image_url = coalesce(?, image_url),
+                status = coalesce(?, status),
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (
+            data.get("name"),
+            data.get("category_id") or None,
+            row["vendor_id"] if user["role"] == "vendor" else (data.get("vendor_id") or None),
+            data.get("subcategory"),
+            data.get("description"),
+            price_val,
+            stock_val,
+            data.get("unit"),
+            data.get("image_url"),
+            data.get("status"),
+            id
+        ))
+        db.commit()
+    except sqlite3.IntegrityError as ie:
+        return jsonify({"error": f"Invalid category or vendor reference: {ie}"}), 400
     return jsonify({"message": "Product updated successfully"})
 
 # --- Product Reviews & Ratings ---
@@ -2803,6 +2859,10 @@ def validate_coupon_endpoint():
 def handle_orders():
     db = get_db()
     if request.method == "POST":
+        user = get_current_user_from_request()
+        if not user:
+            return jsonify({"error": "Please sign in to place a Cash on Delivery order."}), 401
+
         data = request.get_json() or {}
         customer_name = (data.get("customer_name") or data.get("name") or "").strip()
         customer_phone = (data.get("customer_phone") or data.get("phone") or "").strip()
@@ -2826,11 +2886,21 @@ def handle_orders():
         stock_updates = []
         for item in items:
             p_id = item.get("product_id") or item.get("id")
-            qty = int(item.get("quantity") or 1)
+            try:
+                qty = int(item.get("quantity") or 1)
+            except (TypeError, ValueError):
+                qty = 1
+            if qty <= 0:
+                return jsonify({"error": "Item quantity must be at least 1"}), 400
             p_row = db.execute("SELECT * FROM products WHERE id = ?", (p_id,)).fetchone()
             if not p_row:
                 continue
 
+            available_stock = int(p_row["stock_quantity"] or 0)
+            if p_row["status"] == "out_of_stock" or available_stock <= 0:
+                return jsonify({"error": f"Sorry, '{p_row['name']}' is currently out of stock."}), 400
+            if qty > available_stock:
+                return jsonify({"error": f"Only {available_stock} unit(s) of '{p_row['name']}' left in stock."}), 400
             unit_price = float(p_row["price"])
             subtotal = unit_price * qty
             total_amount += subtotal
@@ -2850,12 +2920,12 @@ def handle_orders():
                 "subtotal": subtotal
             })
 
-            new_stock = max(0, int(p_row["stock_quantity"]) - qty)
+            new_stock = max(0, available_stock - qty)
             new_status = "out_of_stock" if new_stock == 0 else p_row["status"]
             stock_updates.append((new_stock, new_status, p_row["id"]))
 
         if not verified_items:
-            return jsonify({"error": "None of the ordered products could be found"}), 400
+            return jsonify({"error": "None of the ordered products could be found in catalog. Please clear your cart and re-add items."}), 400
 
         user = get_current_user_from_request()
         customer_id = user["uid"] if user else None
@@ -2919,6 +2989,9 @@ def handle_orders():
         order_id = prefix + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
         initial_payment_status = "Awaiting Payment" if is_upi else "Pending (COD on arrival)"
 
+        for new_stock, new_status, pid in stock_updates:
+            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, pid))
+
         db.execute("""
             INSERT INTO orders (
                 id, customer_id, customer_name, customer_email, customer_phone,
@@ -2935,6 +3008,26 @@ def handle_orders():
             json.dumps(verified_items), delivery_lat, delivery_lng, primary_vendor_id
         ))
         db.commit()
+
+        created_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        order_obj = dict(created_row) if created_row else {
+            "id": order_id,
+            "customer_name": customer_name,
+            "customer_email": customer_email,
+            "customer_phone": customer_phone,
+            "delivery_address": delivery_address,
+            "delivery_area": delivery_area,
+            "delivery_city": delivery_city,
+            "notes": notes,
+            "payment_method": payment_method,
+            "payment_status": initial_payment_status,
+            "order_status": "Pending",
+            "subtotal_amount": subtotal_amount,
+            "discount_amount": discount_amount,
+            "coupon_code": coupon_code or None,
+            "total_amount": final_total,
+        }
+        order_obj["items"] = verified_items
 
         confirmation_email_sent = False
         whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
@@ -2956,7 +3049,8 @@ def handle_orders():
             "customer_email": customer_email,
             "confirmation_email_sent": confirmation_email_sent,
             "whatsapp_notified": whatsapp_notified,
-            "items": verified_items
+            "items": verified_items,
+            "order": order_obj
         }
         if is_upi and upi_vendor:
             resp_payload.update({
@@ -3063,16 +3157,34 @@ def customer_orders():
     
     phone = request.args.get("phone", "").strip()
     order_id_param = request.args.get("order_id", "").strip().upper()
+    order_ids_param = request.args.get("order_ids", "").strip()
     if order_id_param:
         rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (order_id_param,)).fetchall()
+    elif order_ids_param:
+        id_list = [x.strip().upper() for x in order_ids_param.split(",") if x.strip()]
+        if id_list:
+            placeholders = ",".join("?" for _ in id_list)
+            rows = db.execute(f"SELECT * FROM orders WHERE upper(id) IN ({placeholders}) ORDER BY created_at DESC", id_list).fetchall()
+        else:
+            rows = []
     elif phone:
-        # Allow searching by phone or Order ID in the lookup box
+        # Allow searching by phone (normalized) or Order ID in the lookup box
         if phone.upper().startswith(("COD-", "ORD-", "UPI-")):
             rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (phone.upper(),)).fetchall()
         else:
-            rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
+            digits = re.sub(r"\D", "", phone)
+            tail = digits[-10:] if len(digits) >= 7 else digits
+            if tail:
+                rows = db.execute("""
+                    SELECT * FROM orders
+                    WHERE replace(replace(replace(replace(replace(customer_phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '') LIKE ?
+                       OR customer_phone LIKE ?
+                    ORDER BY created_at DESC
+                """, (f"%{tail}%", f"%{phone}%")).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM orders WHERE customer_phone LIKE ? ORDER BY created_at DESC", (f"%{phone}%",)).fetchall()
     elif user:
-        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
+        rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR lower(customer_email) = ? ORDER BY created_at DESC", (user["uid"], (user.get("email") or "").lower())).fetchall()
     else:
         return jsonify([])
 
@@ -3086,7 +3198,7 @@ def update_order_status(id):
 
     data = request.get_json() or {}
     new_status = data.get("status")
-    allowed = ["Pending", "Confirmed", "Packed", "Out for Delivery", "Delivered", "Cancelled"]
+    allowed = ["Pending", "Confirmed", "Packed", "Ready for Pickup", "Out for Delivery", "Delivered", "Cancelled"]
     if new_status not in allowed:
         return jsonify({"error": f"Invalid status. Allowed: {allowed}"}), 400
 
@@ -3663,9 +3775,29 @@ def approve_delivery_partner_request(id):
         ))
     db.commit()
 
+    approval_email_sent = False
+    if email and "@" in email:
+        body = (
+            f"Hi {req_row['full_name']},\n\n"
+            f"Congratulations! Your Delivery Partner application on {WHATSAPP_SENDER_NAME} has been VERIFIED & APPROVED by the Administrator.\n\n"
+            f"Registered Rider Email (Login ID): {email}\n"
+            f"Vehicle: {req_row['vehicle_type']} ({req_row['vehicle_number']})\n"
+            f"Service Area: {req_row['area']}, {req_row['city']}\n\n"
+            f"You can now sign in at the Delivery Partner Portal (https://maxmarketfrontend.vercel.app/delivery.html) using your approved email ({email}) and start accepting Cash on Delivery jobs!\n\n"
+            f"— {WHATSAPP_SENDER_NAME} Team"
+        )
+        ok, err = _send_smtp_email(email, f"{WHATSAPP_SENDER_NAME} — Delivery Partner Access Approved!", body)
+        approval_email_sent = ok
+        if ok:
+            print(f"[RIDER EMAIL] Approval email sent to {email}", flush=True)
+        else:
+            print(f"[RIDER EMAIL] Not sent to {email}: {err}", flush=True)
+
     return jsonify({
-        "message": f"Access granted! {req_row['full_name']} can now sign in to the Delivery Partner Portal.",
-        "status": "approved"
+        "message": f"Access granted! {req_row['full_name']} ({email}) can now sign in to the Delivery Partner Portal." + (" Approval email sent." if approval_email_sent else ""),
+        "status": "approved",
+        "email": email,
+        "approval_email_sent": approval_email_sent
     })
 
 @app.route("/api/delivery-partner/requests/<id>/reject", methods=["POST"])
@@ -3760,7 +3892,15 @@ def delivery_partner_orders():
         WHERE (delivery_partner_id IS NULL OR delivery_partner_id = '')
           AND order_status IN ('Pending', 'Confirmed', 'Packed', 'Ready for Pickup')
           AND (payment_method != 'Online Payment (UPI)' OR (payment_status = 'Paid' AND payment_verified = 1))
-        ORDER BY created_at DESC
+        ORDER BY
+          CASE order_status
+            WHEN 'Ready for Pickup' THEN 1
+            WHEN 'Packed' THEN 2
+            WHEN 'Confirmed' THEN 3
+            ELSE 4
+          END,
+          updated_at DESC,
+          created_at DESC
     """).fetchall()
 
     my_rows = db.execute("""
@@ -3936,11 +4076,29 @@ def upload_file():
     if ext not in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"]:
         ext = ".jpg"
 
+    raw_bytes = file.read()
+    if not raw_bytes:
+        return jsonify({"error": "Uploaded file is empty"}), 400
+
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
     filename = f"{uuid.uuid4().hex[:16]}{ext}"
     filepath = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(filepath)
+    with open(filepath, "wb") as f:
+        f.write(raw_bytes)
 
-    url = f"/uploads/{filename}"
+    if IS_VERCEL and len(raw_bytes) <= 1_500_000:
+        mime_map = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".svg": "image/svg+xml"
+        }
+        mime = mime_map.get(ext, "image/jpeg")
+        url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+    else:
+        url = f"/uploads/{filename}"
     return jsonify({"url": url, "filename": filename, "message": "File uploaded successfully"}), 201
 
 @app.route("/uploads/<path:filename>")
