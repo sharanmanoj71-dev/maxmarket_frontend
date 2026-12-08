@@ -1,0 +1,10 @@
+Local_Business_Digital_Marketplace_Presentation.pptx
+whatsapp-service/
+whatsapp-service/node_modules/
+firebase-functions/
+__pycache__/
+*.pyc
+.venv/
+.git/
+backend/.env
+.env.local
