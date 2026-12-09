@@ -116,6 +116,7 @@
       <div id="partnerStatusIndicator" class="hidden">
         <span class="rider-badge-status">● Active Rider</span>
       </div>
+      <span id="riderNotifMount" class="hidden"></span>
       <a href="/" class="secondary" style="text-decoration:none;padding:8px 14px;border-radius:8px;font-size:13px;font-weight:700;background:#f1f5f9;color:#334155;">
         🛍️ Storefront ↗
       </a>
@@ -370,11 +371,14 @@
 
   <div class="toast" id="toast" role="status" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:12px 24px;border-radius:10px;font-size:13px;z-index:9999;box-shadow:0 10px 30px rgba(0,0,0,0.3);display:none;"></div>
 
+  <script src="js/config.js"></script>
+  <script src="js/notifications.js"></script>
   <script>
     let currentPartner = null;
     let partnerToken = localStorage.getItem('mm_delivery_token') || null;
     let pollTimer = null;
     let lastKnownJobKeys = null;
+    let riderNotifController = null;
     const orderChannel = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel('maxmarket-orders') : null;
 
     const $ = s => document.querySelector(s);
@@ -384,6 +388,9 @@
     const money = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(Number(n || 0));
 
     function getApiBase() {
+      if (window.MAXMARKET_API_URL) {
+        return window.MAXMARKET_API_URL;
+      }
       if ((location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port !== '5000') {
         return 'http://localhost:5000/api';
       }
@@ -446,7 +453,27 @@
       $('#authSection').classList.add('hidden');
       $('#partnerMain').classList.remove('hidden');
       $('#partnerStatusIndicator').classList.remove('hidden');
+      $('#riderNotifMount').classList.remove('hidden');
       $('#partnerLogoutBtn').classList.remove('hidden');
+
+      if (!riderNotifController && window.MMNotifications) {
+        riderNotifController = window.MMNotifications.mount({
+          container: '#riderNotifMount',
+          portal: 'delivery_partner',
+          label: 'Alerts',
+          getToken: () => partnerToken || localStorage.getItem('mm_delivery_token'),
+          onSelect: notif => {
+            if (notif.order_id && String(notif.title || '').includes('Claimed')) {
+              window.switchPartnerTab?.('my');
+            } else {
+              window.switchPartnerTab?.('available');
+            }
+            loadDeliveryJobs();
+          }
+        });
+      } else {
+        riderNotifController?.refresh();
+      }
 
       if (currentPartner) {
         $('#partnerWelcomeName').textContent = 'Welcome, ' + (currentPartner.full_name || 'Delivery Partner');
@@ -472,7 +499,9 @@
       $('#authSection').classList.remove('hidden');
       $('#partnerMain').classList.add('hidden');
       $('#partnerStatusIndicator').classList.add('hidden');
+      $('#riderNotifMount').classList.add('hidden');
       $('#partnerLogoutBtn').classList.add('hidden');
+      riderNotifController?.refresh();
       toast('Logged out of Delivery Partner portal.');
     }
 

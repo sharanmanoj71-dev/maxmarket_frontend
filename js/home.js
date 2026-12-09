@@ -1099,6 +1099,7 @@
       $('#signedOutPanel')?.classList.remove('hidden');
       $('#signedInPanel')?.classList.add('hidden');
       await checkVendorStatus();
+      customerNotifController?.refresh();
       return;
     }
     try {
@@ -1107,6 +1108,7 @@
       $('#signedOutPanel')?.classList.add('hidden');
       $('#signedInPanel')?.classList.remove('hidden');
       if ($('#profileHeading')) $('#profileHeading').textContent = 'My Profile';
+      customerNotifController?.refresh();
     } catch (e) {
       authMessage(e.message, true);
     }
@@ -1597,6 +1599,7 @@
       if ($('#couponStatusMsg')) $('#couponStatusMsg').textContent = '';
       updateCartUI();
       closeModal('#cartDialog');
+      customerNotifController?.refresh();
 
       if (isUpi) {
         openUpiPaymentModal(res);
@@ -3231,6 +3234,25 @@
       $('#compareCloseBtn').onclick = () => closeModal('#compareDialog');
     }
   }
+
+  const customerNotifController = window.MMNotifications?.mount({
+    container: '#customerNotifMount',
+    portal: 'customer',
+    topbar: true,
+    getToken: () => window.mmGetIdToken ? window.mmGetIdToken() : null,
+    onSignInHint: () => {
+      if ($('#profileDrawer')) openModal('#profileDrawer');
+    },
+    onSelect: notif => {
+      if (notif.link === '/admin.html') {
+        window.open('/admin.html', '_blank');
+        return;
+      }
+      if (notif.order_id || notif.link === '/#orders') {
+        $('#myOrdersNav')?.click();
+      }
+    }
+  });
 
   // Initialize
   updateCartUI();

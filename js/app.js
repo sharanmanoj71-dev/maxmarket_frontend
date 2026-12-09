@@ -79,6 +79,7 @@ async function acceptSession(userData, token = null) {
     setAuthView(true);
     configurePortalRoleUI();
     await loadAll();
+    adminNotifController?.refresh();
     msg('authMsg', '');
   } catch (e) {
     user = null;
@@ -363,6 +364,7 @@ async function loadAll() {
       renderPaymentVerifications();
       renderCategoriesList();
     }
+    adminNotifController?.refresh();
   } catch (err) {
     console.error('loadAll error:', err);
     msg('productMsg', err.message);
@@ -1844,6 +1846,22 @@ setInterval(() => {
     loadAll();
   }
 }, 8000);
+
+const adminNotifController = window.MMNotifications?.mount({
+  container: '#adminNotifMount',
+  portal: () => (isVendorView ? 'vendor' : 'admin'),
+  label: 'Alerts',
+  getToken: () => window.mmGetIdToken ? window.mmGetIdToken() : window.sessionStorage.getItem('mm_admin_token'),
+  onSelect: notif => {
+    const link = String(notif.link || '');
+    if (link.includes('#vendor-requests') && !isVendorView) window.switchTab?.('requests');
+    else if (link.includes('#rider-requests') && !isVendorView) window.switchTab?.('riderrequests');
+    else if (link.includes('#upi-qrs')) window.switchTab?.(isVendorView ? 'myshop' : 'qrapproval');
+    else if (link.includes('#upi-payments')) window.switchTab?.('payments');
+    else if (link.includes('#orders') || notif.order_id) window.switchTab?.('orders');
+    loadAll();
+  }
+});
 
 // Run
 init();

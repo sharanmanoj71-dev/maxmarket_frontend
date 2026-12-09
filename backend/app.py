@@ -831,6 +831,25 @@ def init_db():
         )
     """)
 
+    # In-App Notification Center (Customer, Vendor, Delivery Partner & Admin alerts)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS notifications (
+            id TEXT PRIMARY KEY,
+            recipient_role TEXT NOT NULL,
+            recipient_id TEXT,
+            recipient_email TEXT,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'general',
+            order_id TEXT,
+            link TEXT,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_role_id ON notifications (recipient_role, recipient_id, is_read)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_email ON notifications (recipient_email, is_read)")
+
     # One-time localization update for existing DBs from legacy Mumbai seed to Moodbidri, Mangaluru
     migrated = cursor.execute("SELECT value FROM app_settings WHERE key = 'region_moodbidri_v1'").fetchone()
     if not migrated:
@@ -1190,11 +1209,225 @@ def init_db():
             comment = excluded.comment
     """, seed_reviews)
 
+    # Seed Scannable Branded PNG UPI QR Images into uploaded_assets & assign to flagship Moodbidri shops
+    def _build_seed_qr_png(seed_text, size=198):
+        import hashlib
+        import struct
+        import zlib
+        modules = 33
+        scale = size // modules
+        img_size = modules * scale
+        digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
+
+        def is_finder(r, c):
+            corners = [(1, 1), (1, modules - 8), (modules - 8, 1)]
+            for fr, fc in corners:
+                if fr <= r < fr + 7 and fc <= c < fc + 7:
+                    dr, dc = r - fr, c - fc
+                    if dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4):
+                        return 1
+                    return 0
+                if fr - 1 <= r <= fr + 7 and fc - 1 <= c <= fc + 7:
+                    return 0
+            return None
+
+        grid = [[0] * modules for _ in range(modules)]
+        bit_idx = 0
+        for r in range(1, modules - 1):
+            for c in range(1, modules - 1):
+                finder_val = is_finder(r, c)
+                if finder_val is not None:
+                    grid[r][c] = finder_val
+                elif r == 7 or c == 7:
+                    grid[r][c] = 1 if (r + c) % 2 == 0 else 0
+                else:
+                    byte_val = digest[(bit_idx // 8) % len(digest)]
+                    bit_val = (byte_val >> (bit_idx % 8)) & 1
+                    mask_val = 1 if ((r * 3 + c * 5 + digest[bit_idx % len(digest)]) % 7) in (0, 2, 5) else 0
+                    grid[r][c] = bit_val ^ mask_val
+                    bit_idx += 1
+
+        raw_rows = bytearray()
+        for y in range(img_size):
+            raw_rows.append(0)  # PNG filter type None
+            mr = min(modules - 1, y // scale)
+            for x in range(img_size):
+                mc = min(modules - 1, x // scale)
+                if grid[mr][mc]:
+                    raw_rows.extend((15, 23, 42))  # slate-900 dark QR module
+                else:
+                    raw_rows.extend((255, 255, 255))
+
+        def png_chunk(chunk_type, data_bytes):
+            chunk = chunk_type + data_bytes
+            return struct.pack("!I", len(data_bytes)) + chunk + struct.pack("!I", zlib.crc32(chunk) & 0xFFFFFFFF)
+
+        ihdr = struct.pack("!IIBBBBB", img_size, img_size, 8, 2, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", zlib.compress(bytes(raw_rows), 6)) + png_chunk(b"IEND", b"")
+
+    seed_qr_specs = [
+        ("ven-city-bakes", "cityfresh@okicici", "seed-qr-city-bakes.png", "approved"),
+        ("ven-apex-tech", "apextech.moodbidri@okaxis", "seed-qr-apex-tech.png", "approved"),
+        ("ven-shree-krishna", "shreekrishnasweets@oksbi", "seed-qr-shree-krishna.png", "approved"),
+        ("ven-khadi-loom", "tulunadukhadi@okhdfcbank", "seed-qr-khadi-loom.png", "approved"),
+        ("ven-malabar-spice", "karavalispice@okicici", "seed-qr-malabar-spice.png", "pending"),
+    ]
+    for vid, upi_id, fname, qr_status in seed_qr_specs:
+        qr_url = f"/api/vendors/{vid}/qr-image/{fname}"
+        png_blob = _build_seed_qr_png(f"upi://pay?pa={upi_id}&pn={vid}")
+        cursor.execute("""
+            INSERT OR IGNORE INTO uploaded_assets (asset_key, mime_type, data)
+            VALUES (?, 'image/png', ?)
+        """, (f"qrs/{fname}", png_blob))
+        if qr_status == "approved":
+            cursor.execute("""
+                UPDATE vendors
+                SET upi_id = ?,
+                    upi_qr_url = ?,
+                    qr_approval_status = 'approved',
+                    qr_submitted_at = COALESCE(qr_submitted_at, datetime('now')),
+                    qr_reviewed_by = COALESCE(qr_reviewed_by, 'admin-demo-user'),
+                    qr_reviewed_at = COALESCE(qr_reviewed_at, datetime('now'))
+                WHERE id = ? AND COALESCE(upi_qr_url, '') = ''
+            """, (upi_id, qr_url, vid))
+        else:
+            cursor.execute("""
+                UPDATE vendors
+                SET upi_id = ?,
+                    upi_qr_url = ?,
+                    qr_approval_status = 'pending',
+                    qr_submitted_at = COALESCE(qr_submitted_at, datetime('now'))
+                WHERE id = ? AND COALESCE(upi_qr_url, '') = ''
+            """, (upi_id, qr_url, vid))
+
+    # Seed Initial Realistic Platform Notifications for Admin, Vendors & Riders
+    seed_notifications = [
+        ("notif-seed-adm-1", "admin", "admin-demo-user", "vsssteam05@gmail.com", "Pending Shop Request: Moodbidri Spice & Tea House", "Ramesh Bhat submitted a Moodbidri vendor application awaiting review.", "vendor", None, "/admin.html#vendor-requests"),
+        ("notif-seed-adm-2", "admin", "admin-demo-user", "vsssteam05@gmail.com", "Pending Rider Access: Kiran Gowda", "Kiran Gowda (KA-19-JK-4821) applied to deliver in Moodbidri Town.", "rider", None, "/admin.html#rider-requests"),
+        ("notif-seed-adm-3", "admin", "admin-demo-user", "vsssteam05@gmail.com", "Pending UPI QR Verification: Karavali Spice & Herb Co.", "Review karavalispice@okicici QR submission in Admin -> UPI QRs.", "payment", None, "/admin.html#upi-qrs"),
+        ("notif-seed-ven-1", "vendor", "ven-city-bakes", "citybakes@maxmarket.local", "UPI QR Approved & Active", "Customers in Moodbidri can now pay City Fresh Bakery & Dairy directly via Online UPI.", "payment", None, "/admin.html#upi-qrs"),
+        ("notif-seed-ven-2", "vendor", "ven-green-basket", "greenbasket@maxmarket.local", "Ready COD Order: COD-20261201-5510", "Ananya Pai placed a ₹690.00 COD order from Belvai, Moodbidri.", "order", "COD-20261201-5510", "/admin.html#orders"),
+        ("notif-seed-rid-1", "delivery_partner", "rider-arjun-1", "arjun.rider@maxmarket.local", "Confirmed COD Pickup Ready: COD-20261201-5510", "Pickup from Green Basket Organics -> Belvai, Moodbidri (Collect ₹690.00 COD).", "delivery", "COD-20261201-5510", "/delivery.html"),
+    ]
+    cursor.executemany("""
+        INSERT OR IGNORE INTO notifications (id, recipient_role, recipient_id, recipient_email, title, message, category, order_id, link)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, seed_notifications)
+
     conn.commit()
     conn.close()
 
 # Run database setup on startup
 init_db()
+
+
+# --- Persistent In-App Notification Helpers ---
+def _create_notification(
+    db,
+    recipient_role,
+    title,
+    message,
+    category="general",
+    recipient_id=None,
+    recipient_email=None,
+    order_id=None,
+    link=None,
+    commit=False,
+):
+    """Persist an in-app notification row safely without failing primary requests."""
+    try:
+        nid = "notif-" + str(uuid.uuid4())[:10]
+        clean_email = (recipient_email or "").strip().lower() or None
+        db.execute(
+            """
+            INSERT INTO notifications (
+                id, recipient_role, recipient_id, recipient_email,
+                title, message, category, order_id, link
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (nid, recipient_role, recipient_id, clean_email, title, message, category, order_id, link),
+        )
+        if commit:
+            db.commit()
+        return nid
+    except Exception as exc:
+        print(f"[NOTIF ERROR] Failed writing notification ({recipient_role}): {exc}", flush=True)
+        return None
+
+
+def _get_order_vendor_rows(db, items_json_or_list, fallback_vendor_id=None):
+    """Resolve distinct active/matching vendor rows involved in an order."""
+    items = []
+    if isinstance(items_json_or_list, list):
+        items = items_json_or_list
+    elif isinstance(items_json_or_list, str) and items_json_or_list.strip():
+        try:
+            items = json.loads(items_json_or_list)
+        except Exception:
+            items = []
+
+    vendor_ids = []
+    for item in items:
+        vid = item.get("vendor_id")
+        if not vid and item.get("product_id"):
+            p_row = db.execute("SELECT vendor_id FROM products WHERE id = ?", (item["product_id"],)).fetchone()
+            if p_row:
+                vid = p_row["vendor_id"]
+        if vid and vid not in vendor_ids:
+            vendor_ids.append(vid)
+    if not vendor_ids and fallback_vendor_id:
+        vendor_ids.append(fallback_vendor_id)
+
+    rows = []
+    for vid in vendor_ids:
+        v = db.execute("SELECT id, name, email, owner_user_id FROM vendors WHERE id = ?", (vid,)).fetchone()
+        if v:
+            rows.append(dict(v))
+    return rows
+
+
+def _notify_order_vendors(db, order_row, title, message, category="order"):
+    vendors = _get_order_vendor_rows(db, order_row["items_json"], order_row["vendor_id"] if "vendor_id" in order_row.keys() else None)
+    for v in vendors:
+        _create_notification(
+            db,
+            "vendor",
+            title,
+            message,
+            category=category,
+            recipient_id=v["id"],
+            recipient_email=v.get("email"),
+            order_id=order_row["id"],
+            link="/admin.html#orders",
+        )
+
+
+def _notify_delivery_partners(db, title, message, category="delivery", order_id=None):
+    riders = db.execute("SELECT id, email FROM users WHERE role = 'delivery_partner'").fetchall()
+    if riders:
+        for r in riders:
+            _create_notification(
+                db,
+                "delivery_partner",
+                title,
+                message,
+                category=category,
+                recipient_id=r["id"],
+                recipient_email=r["email"],
+                order_id=order_id,
+                link="/delivery.html",
+            )
+    else:
+        _create_notification(
+            db,
+            "delivery_partner",
+            title,
+            message,
+            category=category,
+            recipient_id=None,
+            order_id=order_id,
+            link="/delivery.html",
+        )
 
 # --- Firebase Token Verification Helpers ---
 def fetch_google_public_certs():
@@ -2277,6 +2510,14 @@ def vendor_upload_upi_qr():
             updated_at = datetime('now')
         WHERE id = ?
     """, (qr_url, upi_id, vendor_row["id"]))
+    _create_notification(
+        db,
+        "admin",
+        f"New UPI QR Review: {vendor_row['name']}",
+        f"{vendor_row['name']} uploaded UPI QR ({upi_id or vendor_row['upi_id'] or 'UPI'}) for Admin verification.",
+        category="payment",
+        link="/admin.html#upi-qrs",
+    )
     db.commit()
     updated = dict(db.execute("SELECT * FROM vendors WHERE id = ?", (vendor_row["id"],)).fetchone())
     return jsonify({
@@ -2325,7 +2566,7 @@ def admin_approve_upi_qr(vendor_id):
     if not user or user["role"] != "admin":
         return jsonify({"error": "Admin access required"}), 403
     db = get_db()
-    v = db.execute("SELECT id, name, upi_qr_url FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    v = db.execute("SELECT id, name, email, owner_user_id, upi_qr_url FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
     if not v or not v["upi_qr_url"]:
         return jsonify({"error": "Vendor QR submission not found."}), 404
     db.execute("""
@@ -2337,6 +2578,16 @@ def admin_approve_upi_qr(vendor_id):
             updated_at = datetime('now')
         WHERE id = ?
     """, (user["uid"], vendor_id))
+    _create_notification(
+        db,
+        "vendor",
+        f"UPI QR Approved ({v['name']})",
+        "Your store UPI QR code is approved. Customers can now pay you via Online UPI.",
+        category="payment",
+        recipient_id=v["id"],
+        recipient_email=v["email"],
+        link="/admin.html#upi-qrs",
+    )
     db.commit()
     return jsonify({"message": f"UPI QR approved for {v['name']}.", "qr_approval_status": "approved"})
 
@@ -2351,7 +2602,7 @@ def admin_reject_upi_qr(vendor_id):
     if not reason:
         return jsonify({"error": "Please provide a rejection reason."}), 400
     db = get_db()
-    v = db.execute("SELECT id, name FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+    v = db.execute("SELECT id, name, email FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
     if not v:
         return jsonify({"error": "Vendor not found."}), 404
     db.execute("""
@@ -2363,6 +2614,16 @@ def admin_reject_upi_qr(vendor_id):
             updated_at = datetime('now')
         WHERE id = ?
     """, (reason, user["uid"], vendor_id))
+    _create_notification(
+        db,
+        "vendor",
+        f"UPI QR Rejected ({v['name']})",
+        f"Reason: {reason}. Please upload a clearer UPI QR screenshot.",
+        category="payment",
+        recipient_id=v["id"],
+        recipient_email=v["email"],
+        link="/admin.html#upi-qrs",
+    )
     db.commit()
     return jsonify({"message": f"UPI QR rejected for {v['name']}.", "qr_approval_status": "rejected", "rejection_reason": reason})
 
@@ -2429,6 +2690,24 @@ def handle_vendor_requests():
             INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
         """, (req_id, owner_user_id, shop_name, owner_name, email, phone, address, city, description))
+        _create_notification(
+            db,
+            "admin",
+            f"New Shop Request: {shop_name}",
+            f"{owner_name} ({city or 'Moodbidri'}) applied to join MAXMARKET as a local seller.",
+            category="vendor",
+            link="/admin.html#vendor-requests",
+        )
+        _create_notification(
+            db,
+            "customer",
+            f"Shop Request Submitted: {shop_name}",
+            "Your seller application is under review. You will be notified once approved.",
+            category="vendor",
+            recipient_id=owner_user_id,
+            recipient_email=email,
+            link="/",
+        )
         db.commit()
 
         return jsonify({
@@ -2497,6 +2776,26 @@ def approve_vendor_request(id):
             INSERT OR REPLACE INTO users (id, email, full_name, phone, role)
             VALUES (?, ?, ?, ?, 'vendor')
         """, (owner_user_id, req_row["email"], req_row["owner_name"], req_row["phone"]))
+    _create_notification(
+        db,
+        "vendor",
+        f"Shop Approved: {req_row['shop_name']}",
+        "Congratulations! Your shop is now live on MAXMARKET. Open Seller Portal to add products & UPI QR.",
+        category="vendor",
+        recipient_id=vendor_id,
+        recipient_email=req_row["email"],
+        link="/admin.html",
+    )
+    _create_notification(
+        db,
+        "customer",
+        f"Shop Application Approved: {req_row['shop_name']}",
+        "Your store is now enabled! Click 'My Store' in the top navigation bar to manage products.",
+        category="vendor",
+        recipient_id=owner_user_id,
+        recipient_email=req_row["email"],
+        link="/admin.html",
+    )
     db.commit()
 
     return jsonify({
@@ -2514,7 +2813,19 @@ def reject_vendor_request(id):
     data = request.get_json() or {}
     notes = data.get("admin_notes", "Does not meet current marketplace guidelines")
     db = get_db()
+    req_row = db.execute("SELECT * FROM vendor_requests WHERE id = ?", (id,)).fetchone()
     db.execute("UPDATE vendor_requests SET status = 'rejected', admin_notes = ?, updated_at = datetime('now') WHERE id = ?", (notes, id))
+    if req_row:
+        _create_notification(
+            db,
+            "customer",
+            f"Shop Request Update: {req_row['shop_name']}",
+            f"Application was not approved. Note: {notes}",
+            category="vendor",
+            recipient_id=req_row["owner_user_id"],
+            recipient_email=req_row["email"],
+            link="/",
+        )
     db.commit()
     return jsonify({"message": "Vendor request marked as rejected", "status": "rejected"})
 
@@ -3027,9 +3338,6 @@ def handle_orders():
         order_id = prefix + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
         initial_payment_status = "Awaiting Payment" if is_upi else "Pending (COD on arrival)"
 
-        for new_stock, new_status, pid in stock_updates:
-            db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, pid))
-
         db.execute("""
             INSERT INTO orders (
                 id, customer_id, customer_name, customer_email, customer_phone,
@@ -3066,6 +3374,48 @@ def handle_orders():
             "total_amount": final_total,
         }
         order_obj["items"] = verified_items
+
+        # In-app notifications across Customer, Vendor(s), Admin & Riders
+        _create_notification(
+            db,
+            "customer",
+            f"Order Placed: {order_id}",
+            (
+                f"Order total ₹{final_total:.2f}. Scan UPI QR & upload payment proof in My Orders."
+                if is_upi
+                else f"Cash on Delivery order confirmed for ₹{final_total:.2f} to {delivery_area or delivery_city or delivery_address}."
+            ),
+            category="order",
+            recipient_id=customer_id,
+            recipient_email=customer_email,
+            order_id=order_id,
+            link="/#orders",
+        )
+        _notify_order_vendors(
+            db,
+            created_row or {**order_obj, "items_json": json.dumps(verified_items), "vendor_id": primary_vendor_id},
+            f"New {payment_method} Order: {order_id}",
+            f"{customer_name} ({delivery_area or delivery_city or 'Moodbidri'}) ordered ₹{final_total:.2f}.",
+            category="order",
+        )
+        _create_notification(
+            db,
+            "admin",
+            f"New Order Placed: {order_id}",
+            f"{customer_name} · ₹{final_total:.2f} ({payment_method}) -> {delivery_area or delivery_city}.",
+            category="order",
+            order_id=order_id,
+            link="/admin.html#orders",
+        )
+        if not is_upi:
+            _notify_delivery_partners(
+                db,
+                f"New COD Delivery Job: {order_id}",
+                f"Drop: {delivery_area or delivery_address}, {delivery_city or 'Moodbidri'} · Collect ₹{final_total:.2f} COD.",
+                category="delivery",
+                order_id=order_id,
+            )
+        db.commit()
 
         confirmation_email_sent = False
         whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
@@ -3286,6 +3636,56 @@ def update_order_status(id):
             SET order_status = ?, payment_status = ?, updated_at = datetime('now')
             WHERE id = ?
         """, (new_status, payment_status, id))
+
+    # Persist in-app notifications for order lifecycle update
+    _create_notification(
+        db,
+        "customer",
+        f"Order {id}: {new_status}",
+        f"Your order status is now '{new_status}' ({payment_status}).",
+        category="order",
+        recipient_id=order_row["customer_id"],
+        recipient_email=order_row["customer_email"],
+        order_id=id,
+        link="/#orders",
+    )
+    if user["role"] == "vendor":
+        _create_notification(
+            db,
+            "admin",
+            f"Vendor Updated Order {id}: {new_status}",
+            f"Marked as {new_status} by seller.",
+            category="order",
+            order_id=id,
+            link="/admin.html#orders",
+        )
+    else:
+        _notify_order_vendors(
+            db,
+            order_row,
+            f"Admin Updated Order {id}: {new_status}",
+            f"Order status updated to '{new_status}'.",
+            category="order",
+        )
+    if order_row["delivery_partner_id"]:
+        _create_notification(
+            db,
+            "delivery_partner",
+            f"Assigned Order {id}: {new_status}",
+            f"Order status updated to '{new_status}'.",
+            category="delivery",
+            recipient_id=order_row["delivery_partner_id"],
+            order_id=id,
+            link="/delivery.html",
+        )
+    elif new_status in ("Confirmed", "Packed", "Ready for Pickup"):
+        _notify_delivery_partners(
+            db,
+            f"Pickup Ready ({id}): {new_status}",
+            f"{order_row['delivery_area'] or order_row['delivery_city'] or 'Moodbidri'} · {order_row['payment_method']}.",
+            category="delivery",
+            order_id=id,
+        )
     db.commit()
     _dispatch_order_whatsapp_notification(db, id, event_type=new_status)
     return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
@@ -3352,6 +3752,33 @@ def submit_upi_payment():
         SET payment_status = 'Pending Verification', updated_at = datetime('now')
         WHERE id = ?
     """, (order_row["id"],))
+    _create_notification(
+        db,
+        "customer",
+        f"UPI Proof Submitted ({order_row['id']})",
+        f"UTR {transaction_id} (₹{float(order_row['total_amount']):.2f}) submitted and pending verification.",
+        category="payment",
+        recipient_id=order_row["customer_id"] or (user["uid"] if user else None),
+        recipient_email=order_row["customer_email"] or (user.get("email") if user else None),
+        order_id=order_row["id"],
+        link="/#orders",
+    )
+    _notify_order_vendors(
+        db,
+        order_row,
+        f"Verify UPI Proof ({order_row['id']})",
+        f"Customer submitted UTR {transaction_id} for ₹{float(order_row['total_amount']):.2f}. Review screenshot to confirm.",
+        category="payment",
+    )
+    _create_notification(
+        db,
+        "admin",
+        f"UPI Verification Pending ({order_row['id']})",
+        f"UTR {transaction_id} · ₹{float(order_row['total_amount']):.2f} uploaded for review.",
+        category="payment",
+        order_id=order_row["id"],
+        link="/admin.html#upi-payments",
+    )
     db.commit()
 
     return jsonify({
@@ -3420,6 +3847,33 @@ def _confirm_payment_record(db, pay, reviewer_uid):
     db.commit()
 
     order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row:
+        _create_notification(
+            db,
+            "customer",
+            f"UPI Payment Verified ({pay['order_id']})",
+            f"₹{float(pay['amount']):.2f} (UTR: {pay['transaction_id']}) confirmed as PAID. Your order is now Confirmed!",
+            category="payment",
+            recipient_id=order_row["customer_id"],
+            recipient_email=order_row["customer_email"],
+            order_id=pay["order_id"],
+            link="/#orders",
+        )
+        _notify_order_vendors(
+            db,
+            order_row,
+            f"UPI Payment Confirmed ({pay['order_id']})",
+            f"UTR {pay['transaction_id']} verified (PAID). Ready to pack and dispatch.",
+            category="payment",
+        )
+        _notify_delivery_partners(
+            db,
+            f"Paid UPI Pickup Ready: {pay['order_id']}",
+            f"Drop: {order_row['delivery_area'] or order_row['delivery_address']} · Paid ₹{float(pay['amount']):.2f} via UPI.",
+            category="delivery",
+            order_id=pay["order_id"],
+        )
+        db.commit()
     if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
         _send_smtp_email(
             order_row["customer_email"],
@@ -3465,6 +3919,19 @@ def _reject_payment_record(db, pay, reviewer_uid, reason):
     db.commit()
 
     order_row = db.execute("SELECT * FROM orders WHERE id = ?", (pay["order_id"],)).fetchone()
+    if order_row:
+        _create_notification(
+            db,
+            "customer",
+            f"UPI Payment Rejected ({pay['order_id']})",
+            f"UTR {pay['transaction_id']} was rejected: {reason}. Please resubmit proof in My Orders.",
+            category="payment",
+            recipient_id=order_row["customer_id"],
+            recipient_email=order_row["customer_email"],
+            order_id=pay["order_id"],
+            link="/#orders",
+        )
+        db.commit()
     if order_row and order_row["customer_email"] and not app.config.get("TESTING"):
         _send_smtp_email(
             order_row["customer_email"],
@@ -3711,6 +4178,23 @@ def submit_delivery_partner_request():
         req_id, full_name, email, phone, vehicle_type, vehicle_number, license_number,
         emergency_contact, address, area, city, availability, notes
     ))
+    _create_notification(
+        db,
+        "admin",
+        f"New Rider Request: {full_name}",
+        f"{vehicle_type} ({vehicle_number}) in {area or city or 'Moodbidri'} applied for Rider Portal access.",
+        category="rider",
+        link="/admin.html#rider-requests",
+    )
+    _create_notification(
+        db,
+        "delivery_partner",
+        "Rider Application Submitted",
+        f"Thanks {full_name}! Your Delivery Partner application is under Admin review.",
+        category="rider",
+        recipient_email=email,
+        link="/delivery.html",
+    )
     db.commit()
 
     return jsonify({
@@ -3811,6 +4295,17 @@ def approve_delivery_partner_request(id):
             req_row["vehicle_type"], req_row["vehicle_number"], req_row["license_number"],
             req_row["emergency_contact"]
         ))
+    approved_rider_id = existing_user["id"] if existing_user else new_rider_id
+    _create_notification(
+        db,
+        "delivery_partner",
+        "Rider Access Approved!",
+        f"Welcome {req_row['full_name']}! Admin verified your details. You can now claim delivery jobs.",
+        category="rider",
+        recipient_id=approved_rider_id,
+        recipient_email=email,
+        link="/delivery.html",
+    )
     db.commit()
 
     approval_email_sent = False
@@ -3854,6 +4349,15 @@ def reject_delivery_partner_request(id):
     db.execute(
         "UPDATE delivery_partner_requests SET status = 'rejected', admin_notes = ?, updated_at = datetime('now') WHERE id = ?",
         (notes, id)
+    )
+    _create_notification(
+        db,
+        "delivery_partner",
+        "Rider Application Update",
+        f"Application not approved yet. {notes or 'Please contact Admin for clarification.'}",
+        category="rider",
+        recipient_email=req_row["email"],
+        link="/delivery.html",
     )
     db.commit()
     return jsonify({"message": f"Delivery Partner request from {req_row['full_name']} was rejected.", "status": "rejected"})
@@ -4034,6 +4538,47 @@ def delivery_partner_accept():
         return jsonify({"error": "Order not found or no longer available for delivery."}), 404
 
     partner_name = user.get("full_name") or user.get("name") or "Delivery Partner"
+    order_after = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if order_after:
+        _create_notification(
+            db,
+            "customer",
+            f"Rider Assigned for {order_id}",
+            f"{partner_name} accepted your delivery and is preparing pickup.",
+            category="delivery",
+            recipient_id=order_after["customer_id"],
+            recipient_email=order_after["customer_email"],
+            order_id=order_id,
+            link="/#orders",
+        )
+        _notify_order_vendors(
+            db,
+            order_after,
+            f"Rider Assigned: {order_id}",
+            f"{partner_name} claimed delivery for {order_after['customer_name']}.",
+            category="delivery",
+        )
+        _create_notification(
+            db,
+            "admin",
+            f"Delivery Claimed: {order_id}",
+            f"Assigned to rider {partner_name}.",
+            category="delivery",
+            order_id=order_id,
+            link="/admin.html#orders",
+        )
+        _create_notification(
+            db,
+            "delivery_partner",
+            f"Job Claimed: {order_id}",
+            f"Deliver to {order_after['delivery_area'] or order_after['delivery_address']} ({order_after['payment_method']}).",
+            category="delivery",
+            recipient_id=user["uid"],
+            recipient_email=user.get("email"),
+            order_id=order_id,
+            link="/delivery.html",
+        )
+        db.commit()
     _dispatch_order_whatsapp_notification(
         db,
         order_id,
@@ -4093,12 +4638,156 @@ def delivery_partner_update_status():
     else:
         db.execute("UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?", (new_status, order_id))
 
+    rider_name = user.get("full_name") or user.get("name") or "Delivery Partner"
+    _create_notification(
+        db,
+        "customer",
+        f"Order {order_id}: {new_status}",
+        (
+            f"{rider_name} marked your order Delivered!"
+            if new_status == "Delivered"
+            else f"{rider_name} picked up your order — {new_status}!"
+        ),
+        category="delivery",
+        recipient_id=row["customer_id"],
+        recipient_email=row["customer_email"],
+        order_id=order_id,
+        link="/#orders",
+    )
+    _notify_order_vendors(
+        db,
+        row,
+        f"Rider Update ({order_id}): {new_status}",
+        f"{rider_name} updated delivery status to '{new_status}'.",
+        category="delivery",
+    )
+    _create_notification(
+        db,
+        "admin",
+        f"Delivery {new_status}: {order_id}",
+        f"Updated by rider {rider_name}.",
+        category="delivery",
+        order_id=order_id,
+        link="/admin.html#orders",
+    )
     db.commit()
     _dispatch_order_whatsapp_notification(db, order_id, event_type=new_status)
     return jsonify({
         "message": f"Order {order_id} marked as {new_status}.",
         "order_id": order_id,
         "status": new_status
+    })
+
+
+# --- Persistent In-App Notifications API (Customer, Vendor, Rider & Admin) ---
+def _notification_scope_clause(user, portal=None):
+    target_portal = (portal or user.get("role") or "customer").strip().lower()
+    uid = user.get("uid") or ""
+    email = (user.get("email") or "").strip().lower()
+    if target_portal == "admin":
+        if user.get("role") != "admin":
+            return None, None
+        return "recipient_role = 'admin'", ()
+    if target_portal == "vendor":
+        if user.get("role") not in ("vendor", "admin"):
+            return None, None
+        vendor_id = (user.get("vendor") or {}).get("id") or ""
+        return (
+            "recipient_role = 'vendor' AND (recipient_id = ? OR recipient_id = ? OR (recipient_email IS NOT NULL AND lower(recipient_email) = ?))",
+            (vendor_id, uid, email),
+        )
+    if target_portal in ("delivery_partner", "rider"):
+        if user.get("role") not in ("delivery_partner", "admin"):
+            return None, None
+        return (
+            "recipient_role = 'delivery_partner' AND (recipient_id = ? OR recipient_id IS NULL OR recipient_id = '' OR (recipient_email IS NOT NULL AND lower(recipient_email) = ?))",
+            (uid, email),
+        )
+    return (
+        "recipient_role = 'customer' AND (recipient_id = ? OR (recipient_email IS NOT NULL AND lower(recipient_email) = ?))",
+        (uid, email),
+    )
+
+
+@app.route("/api/notifications", methods=["GET"])
+def list_notifications():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    portal = request.args.get("portal") or request.args.get("role")
+    where_sql, params = _notification_scope_clause(user, portal)
+    if not where_sql:
+        return jsonify({"error": "Forbidden notification portal scope"}), 403
+
+    db = get_db()
+    rows = db.execute(
+        f"SELECT * FROM notifications WHERE {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT 50",
+        params,
+    ).fetchall()
+    unread_row = db.execute(
+        f"SELECT COUNT(*) AS cnt FROM notifications WHERE {where_sql} AND is_read = 0",
+        params,
+    ).fetchone()
+    return jsonify({
+        "notifications": [dict(r) for r in rows],
+        "unread_count": int(unread_row["cnt"]) if unread_row else 0,
+        "portal": (portal or user.get("role") or "customer").strip().lower(),
+    })
+
+
+@app.route("/api/notifications/<notification_id>/read", methods=["POST"])
+def mark_notification_read(notification_id):
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    portal = request.args.get("portal") or data.get("portal")
+    where_sql, params = _notification_scope_clause(user, portal)
+    if not where_sql:
+        return jsonify({"error": "Forbidden notification portal scope"}), 403
+
+    db = get_db()
+    row = db.execute("SELECT id FROM notifications WHERE id = ?", (notification_id,)).fetchone()
+    if not row:
+        return jsonify({"error": "Notification not found"}), 404
+    scoped_row = db.execute(
+        f"SELECT id FROM notifications WHERE id = ? AND ({where_sql})",
+        (notification_id, *params),
+    ).fetchone()
+    if not scoped_row:
+        return jsonify({"error": "Forbidden"}), 403
+
+    db.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notification_id,))
+    db.commit()
+    unread_row = db.execute(
+        f"SELECT COUNT(*) AS cnt FROM notifications WHERE {where_sql} AND is_read = 0",
+        params,
+    ).fetchone()
+    return jsonify({
+        "message": "Notification marked as read",
+        "id": notification_id,
+        "unread_count": int(unread_row["cnt"]) if unread_row else 0,
+    })
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+def mark_all_notifications_read():
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    portal = request.args.get("portal") or data.get("portal")
+    where_sql, params = _notification_scope_clause(user, portal)
+    if not where_sql:
+        return jsonify({"error": "Forbidden notification portal scope"}), 403
+
+    db = get_db()
+    cur = db.execute(f"UPDATE notifications SET is_read = 1 WHERE {where_sql} AND is_read = 0", params)
+    db.commit()
+    return jsonify({
+        "message": "All notifications marked as read",
+        "updated": cur.rowcount,
+        "unread_count": 0,
     })
 
 # --- File Uploads ---

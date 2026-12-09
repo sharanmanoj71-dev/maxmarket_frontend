@@ -552,7 +552,44 @@ finally:
     app.config["WHATSAPP_TEST_SYNC"] = False
     app.config["TESTING"] = False
 
+# 17. Persistent In-App Notifications & Pre-Seeded Approved UPI QR PNGs
+res_seed_qr = client.get("/api/vendors/ven-city-bakes/qr-image/seed-qr-city-bakes.png")
+assert res_seed_qr.status_code == 200 and res_seed_qr.data.startswith(b"\x89PNG\r\n\x1a\n"), "Pre-seeded flagship UPI QR PNG should serve cleanly"
+assert client.get("/api/vendors/ven-malabar-spice/qr-image/seed-qr-malabar-spice.png").status_code == 403, "Pending seeded QR must stay protected"
+
+res_adm_qrs = client.get("/api/admin/upi-qrs", headers=headers)
+assert res_adm_qrs.status_code == 200 and len(res_adm_qrs.get_json()) >= 5
+
+# Notifications endpoint scoping & unread lifecycle
+assert client.get("/api/notifications").status_code == 401
+assert client.get("/api/notifications?portal=admin", headers=vendor_headers).status_code == 403
+
+res_adm_notif = client.get("/api/notifications?portal=admin", headers=headers)
+assert res_adm_notif.status_code == 200
+adm_notif_data = res_adm_notif.get_json()
+assert adm_notif_data["unread_count"] > 0 and len(adm_notif_data["notifications"]) > 0
+first_adm_nid = adm_notif_data["notifications"][0]["id"]
+
+res_ven_notif = client.get("/api/notifications?portal=vendor", headers=vendor_headers)
+assert res_ven_notif.status_code == 200 and len(res_ven_notif.get_json()["notifications"]) > 0
+
+res_rid_notif = client.get("/api/notifications?portal=delivery_partner", headers=rider_headers)
+assert res_rid_notif.status_code == 200 and len(res_rid_notif.get_json()["notifications"]) > 0
+
+res_cust_notif = client.get("/api/notifications?portal=customer", headers=headers)
+assert res_cust_notif.status_code == 200 and len(res_cust_notif.get_json()["notifications"]) > 0
+
+# Vendor cannot mark Admin-only notification as read
+assert client.post(f"/api/notifications/{first_adm_nid}/read?portal=vendor", headers=vendor_headers).status_code == 403
+
+# Admin marks one read then marks all read
+res_read_one = client.post(f"/api/notifications/{first_adm_nid}/read?portal=admin", headers=headers)
+assert res_read_one.status_code == 200
+res_read_all = client.post("/api/notifications/read-all?portal=admin", headers=headers)
+assert res_read_all.status_code == 200 and res_read_all.get_json()["unread_count"] == 0
+print("✓ Persistent In-App Notifications & Pre-Seeded Flagship UPI QRs: All roles, isolation & PNG assets verified!")
+
 print("==================================================")
-print("  ALL 16 TESTS PASSED PERFECTLY!")
+print("  ALL 17 TESTS PASSED PERFECTLY!")
 print("==================================================")
 _tmp_dir.cleanup()
