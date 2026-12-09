@@ -14,7 +14,7 @@ import datetime
 import math
 import threading
 from urllib.parse import quote_plus
-from flask import Flask, request, jsonify, send_from_directory, g
+from flask import Flask, Response, request, jsonify, send_from_directory, g
 from flask_cors import CORS
 import requests
 
@@ -817,6 +817,16 @@ def init_db():
             max_discount REAL,
             description TEXT,
             active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+
+    # Persistent Uploaded Assets (UPI QRs & Payment Screenshots across serverless instances)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS uploaded_assets (
+            asset_key TEXT PRIMARY KEY,
+            mime_type TEXT NOT NULL,
+            data BLOB NOT NULL,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         )
     """)
@@ -2160,23 +2170,21 @@ MAX_UPI_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 
 def _save_validated_image(file_storage, subdir):
-    """Validate PNG/JPG/JPEG format, magic bytes, and size (<= 5 MB), then save to UPLOAD_FOLDER/subdir."""
+    """Validate PNG/JPG/JPEG format, magic bytes, and size (<= 5 MB), saving to disk and DB."""
     if not file_storage or not file_storage.filename:
         return None, "No image file provided."
     ext = os.path.splitext(file_storage.filename)[1].lower()
     if ext not in ALLOWED_UPI_IMAGE_EXTS:
         return None, "Unsupported format. Allowed formats: PNG, JPG, JPEG."
-    file_storage.stream.seek(0, os.SEEK_END)
-    size = file_storage.stream.tell()
+    raw_bytes = file_storage.read()
     file_storage.stream.seek(0)
+    size = len(raw_bytes)
     if size <= 0:
         return None, "Uploaded image file is empty."
     if size > MAX_UPI_IMAGE_BYTES:
         return None, "Image size exceeds 5 MB limit."
-    header = file_storage.stream.read(12)
-    file_storage.stream.seek(0)
-    is_png = header.startswith(b"\x89PNG\r\n\x1a\n")
-    is_jpeg = header.startswith(b"\xff\xd8\xff")
+    is_png = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpeg = raw_bytes.startswith(b"\xff\xd8\xff")
     if ext == ".png" and not is_png:
         return None, "Invalid PNG image file."
     if ext in (".jpg", ".jpeg") and not is_jpeg:
@@ -2186,8 +2194,38 @@ def _save_validated_image(file_storage, subdir):
     os.makedirs(target_dir, exist_ok=True)
     filename = f"{uuid.uuid4().hex[:16]}{ext}"
     filepath = os.path.join(target_dir, filename)
-    file_storage.save(filepath)
+    with open(filepath, "wb") as f:
+        f.write(raw_bytes)
+
+    mime_type = "image/png" if ext == ".png" else "image/jpeg"
+    try:
+        db = get_db()
+        db.execute(
+            "INSERT OR REPLACE INTO uploaded_assets (asset_key, mime_type, data) VALUES (?, ?, ?)",
+            (f"{subdir}/{filename}", mime_type, raw_bytes)
+        )
+        db.commit()
+    except Exception:
+        pass
     return filename, None
+
+
+def _serve_asset_file(subdir, filename):
+    """Serve an uploaded asset from disk or fall back to SQLite uploaded_assets."""
+    disk_dir = os.path.join(UPLOAD_FOLDER, subdir)
+    disk_path = os.path.join(disk_dir, filename)
+    if os.path.isfile(disk_path):
+        return send_from_directory(disk_dir, filename)
+    try:
+        row = get_db().execute(
+            "SELECT mime_type, data FROM uploaded_assets WHERE asset_key = ?",
+            (f"{subdir}/{filename}",)
+        ).fetchone()
+        if row:
+            return Response(bytes(row["data"]), mimetype=row["mime_type"], headers={"Cache-Control": "public, max-age=3600"})
+    except Exception:
+        pass
+    return jsonify({"error": "Image asset not found."}), 404
 
 
 def _build_upi_uri(upi_id, payee_name, amount, order_id):
@@ -2262,7 +2300,7 @@ def serve_vendor_qr_image(vendor_id, filename):
         is_admin = bool(user and user["role"] == "admin")
         if not (is_owner or is_admin):
             return jsonify({"error": "QR code is pending admin approval."}), 403
-    return send_from_directory(os.path.join(UPLOAD_FOLDER, "qrs"), filename)
+    return _serve_asset_file("qrs", filename)
 
 
 @app.route("/api/admin/upi-qrs", methods=["GET"])
@@ -3353,7 +3391,7 @@ def serve_payment_screenshot(filename):
     )
     if user["role"] != "admin" and not is_owner and not is_order_vendor:
         return jsonify({"error": "Forbidden: You are not authorized to view this screenshot."}), 403
-    return send_from_directory(os.path.join(UPLOAD_FOLDER, "screenshots"), filename)
+    return _serve_asset_file("screenshots", filename)
 
 
 def _confirm_payment_record(db, pay, reviewer_uid):
@@ -4312,6 +4350,53 @@ def ai_settings():
             "masked_key": masked
         })
 
+# --- Clean System Architecture & JSON Error Handlers ---
+@app.route("/api/system/architecture", methods=["GET"])
+def system_architecture_summary():
+    """Return structured live runtime system architecture, portals, and API module metadata."""
+    db = get_db()
+    geofence = get_delivery_geofence_settings(db)
+    return jsonify({
+        "platform": "MAXMARKET Hyperlocal Digital Marketplace",
+        "region": "Moodbidri, Mangaluru (Dakshina Kannada)",
+        "architecture": {
+            "frontend_portals": ["/", "/profile.html", "/admin.html", "/delivery.html"],
+            "api_runtime": "Python Flask WSGI (Vercel Serverless / Local)",
+            "database": "SQLite with foreign keys & auto-migrations",
+            "auth": ["Firebase ID Tokens", "6-Digit OTP (SMTP / WhatsApp)", "Role RBAC (customer, vendor, delivery_partner, admin)"],
+            "payment_modes": ["Cash on Delivery (COD)", "Online Payment (UPI QR + Admin Proof Verification)"],
+            "ai_engine": "Dual-Mode (Gemini Flash Cloud + Local Heuristic Fallback)",
+            "geofence": geofence
+        },
+        "api_modules": [
+            "health_and_system", "auth_and_otp", "customer_profile_and_wishlist",
+            "catalog_and_reviews", "coupons_and_geofence", "orders_and_upi_payments",
+            "vendor_requests_and_qr", "delivery_partner_dispatch", "ai_and_uploads"
+        ]
+    })
+
+
+@app.errorhandler(404)
+def handle_not_found(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "API endpoint not found", "path": request.path}), 404
+    return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.errorhandler(405)
+def handle_method_not_allowed(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Method not allowed for this endpoint", "method": request.method}), 405
+    return "Method Not Allowed", 405
+
+
+@app.errorhandler(500)
+def handle_internal_error(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Internal server error. Please check your input or retry shortly."}), 500
+    return "Internal Server Error", 500
+
+
 # --- Static Frontend Serving ---
 @app.route("/")
 def serve_index():
@@ -4333,6 +4418,8 @@ def serve_profile():
 
 @app.route("/<path:path>")
 def serve_static_files(path):
+    if path.startswith("api/") or path == "api":
+        return jsonify({"error": "API endpoint not found", "path": request.path}), 404
     if os.path.exists(os.path.join(FRONTEND_DIR, path)):
         return send_from_directory(FRONTEND_DIR, path)
     return send_from_directory(FRONTEND_DIR, "index.html")
