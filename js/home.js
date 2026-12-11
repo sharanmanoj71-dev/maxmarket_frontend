@@ -395,12 +395,45 @@
   // --- Vendor Status & Store Dashboard Integration ---
   async function checkVendorStatus() {
     let email = currentUserProfile?.email || firebaseUser?.email || localStorage.getItem('mm-vendor-email') || '';
-    if (!email) return;
+    if (!email && !firebaseUser) return;
 
     try {
-      const res = await window.mmApiFetch(`/vendor-requests/status?email=${encodeURIComponent(email)}`);
+      const qs = email ? `?email=${encodeURIComponent(email)}` : '';
+      const res = await window.mmApiFetch(`/vendor-requests/status${qs}`);
+      if ((!res?.has_shop || res.status !== 'approved') && firebaseUser) {
+        const myShop = await window.mmApiFetch('/vendor/my-shop').catch(() => null);
+        if (myShop?.has_shop && myShop.vendor) {
+          vendorStatusData = {
+            has_request: true,
+            has_shop: true,
+            status: 'approved',
+            shop_name: myShop.vendor.name,
+            vendor: myShop.vendor
+          };
+          if (currentUserProfile && currentUserProfile.role !== 'admin') {
+            currentUserProfile.role = 'vendor';
+            currentUserProfile.has_approved_shop = true;
+            currentUserProfile.vendor = myShop.vendor;
+          }
+          updateProfileHeader();
+          return;
+        }
+      }
       vendorStatusData = res;
+      if (res?.has_shop && res.vendor && currentUserProfile && currentUserProfile.role !== 'admin') {
+        currentUserProfile.role = 'vendor';
+        currentUserProfile.has_approved_shop = true;
+        currentUserProfile.vendor = res.vendor;
+      }
       updateVendorUI();
+      if ($('#roleLabel') && firebaseUser) {
+        const isVen = (currentUserProfile?.role === 'vendor' || currentUserProfile?.has_approved_shop || res?.status === 'approved');
+        const isAdm = (currentUserProfile?.role === 'admin' || firebaseUser.email === 'vsssteam05@gmail.com');
+        $('#roleLabel').textContent = isAdm ? 'Admin' : (isVen ? 'Vendor' : 'Customer');
+      }
+      if ($('#profileRoleBadge') && firebaseUser && (res?.status === 'approved' || currentUserProfile?.role === 'vendor')) {
+        if (currentUserProfile?.role !== 'admin') $('#profileRoleBadge').textContent = 'VENDOR';
+      }
     } catch (err) {
       console.warn('Vendor status check:', err.message);
     }
@@ -412,6 +445,20 @@
     const isAdmin = (currentUserProfile?.role === 'admin' || firebaseUser?.email === 'vsssteam05@gmail.com');
 
     const shopName = currentUserProfile?.vendor?.name || vendorStatusData?.shop_name || 'My Local Shop';
+
+    // Top Storefront Banner when approved as Vendor
+    const liveBanner = $('#vendorLiveBanner');
+    if (liveBanner) {
+      if (isVendor) {
+        liveBanner.classList.remove('hidden');
+        liveBanner.style.display = 'flex';
+        if ($('#vendorLiveBannerName')) $('#vendorLiveBannerName').textContent = shopName;
+        if ($('#vendorLiveBannerBtn')) $('#vendorLiveBannerBtn').onclick = () => location.href = 'admin.html';
+      } else {
+        liveBanner.classList.add('hidden');
+        liveBanner.style.display = 'none';
+      }
+    }
 
     // Top navigation My Store pill
     const myStoreNav = $('#myStoreNav');
@@ -780,6 +827,7 @@
       try {
         const fullProf = await window.mmApiFetch('/customer/profile');
         if (fullProf) {
+          currentUserProfile = { ...currentUserProfile, ...fullProf };
           if ($('#customerAddressInput')) $('#customerAddressInput').value = fullProf.address || '';
           if ($('#customerAreaInput')) $('#customerAreaInput').value = fullProf.area || '';
           if ($('#customerCityInput')) $('#customerCityInput').value = fullProf.city || 'Moodbidri, Mangaluru';
@@ -787,7 +835,7 @@
           if ($('#customerLngInput')) $('#customerLngInput').value = fullProf.longitude ?? '';
           if ($('#profileDisplayName')) $('#profileDisplayName').textContent = fullProf.full_name || user.displayName || 'Customer';
           if ($('#profileDisplayEmail')) $('#profileDisplayEmail').textContent = fullProf.email || user.email || '';
-          if ($('#profileRoleBadge')) $('#profileRoleBadge').textContent = (fullProf.role || 'customer').toUpperCase();
+          if ($('#profileRoleBadge')) $('#profileRoleBadge').textContent = (currentUserProfile.role || 'customer').toUpperCase();
           if (fullProf.latitude != null && fullProf.longitude != null) {
             checkProfileGeofence(fullProf.latitude, fullProf.longitude);
           }
@@ -3241,7 +3289,7 @@
     topbar: true,
     getToken: () => window.mmGetIdToken ? window.mmGetIdToken() : null,
     onSignInHint: () => {
-      if ($('#profileDrawer')) openModal('#profileDrawer');
+      if ($('#profileDialog')) openModal('#profileDialog');
     },
     onSelect: notif => {
       if (notif.link === '/admin.html') {
@@ -3252,6 +3300,19 @@
         $('#myOrdersNav')?.click();
       }
     }
+  });
+
+  // Live refresh of vendor approval status across tabs & window focus
+  if (typeof BroadcastChannel !== 'undefined') {
+    const vendorCh = new BroadcastChannel('maxmarket-vendors');
+    vendorCh.onmessage = () => { checkVendorStatus(); };
+  }
+  window.addEventListener('storage', e => {
+    if (e.key === 'mm-vendor-signal') checkVendorStatus();
+  });
+  window.addEventListener('focus', () => { checkVendorStatus(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkVendorStatus();
   });
 
   // Initialize

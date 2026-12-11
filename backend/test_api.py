@@ -589,7 +589,52 @@ res_read_all = client.post("/api/notifications/read-all?portal=admin", headers=h
 assert res_read_all.status_code == 200 and res_read_all.get_json()["unread_count"] == 0
 print("✓ Persistent In-App Notifications & Pre-Seeded Flagship UPI QRs: All roles, isolation & PNG assets verified!")
 
+# 18. Authenticated Customer -> Shop Request -> Admin Approval -> Vendor Portal Unlock
+orig_fb_verify = app_module.verify_firebase_id_token
+def _mock_cust_verify(tok):
+    if tok == "MOCK_CUST_OWNER_TOKEN":
+        return {"uid": "cust-shop-owner", "email": "owner.personal@example.com", "name": "Ananya Pai"}
+    return orig_fb_verify(tok)
+
+app_module.verify_firebase_id_token = _mock_cust_verify
+try:
+    cust_headers = {"Authorization": "Bearer MOCK_CUST_OWNER_TOKEN"}
+    # First sign in as customer
+    res_cust_me = client.get("/api/auth/me", headers=cust_headers)
+    assert res_cust_me.status_code == 200 and res_cust_me.get_json()["user"]["role"] == "customer"
+
+    # Submit shop request with a different shop contact email
+    res_cust_req = client.post("/api/vendor-requests", headers=cust_headers, json={
+        "shopName": "Pai Coastal Pickles",
+        "ownerName": "Ananya Pai",
+        "email": "shop.pickles@example.com",
+        "phone": "+91 98450 12345",
+        "city": "Moodbidri, Mangaluru",
+        "address": "Swaraj Maidan, Moodbidri",
+        "description": "Homemade coastal pickles & papads."
+    })
+    assert res_cust_req.status_code == 201
+    cust_req_id = res_cust_req.get_json()["request_id"]
+
+    # Admin approves the shop request
+    res_cust_approve = client.post(f"/api/vendor-requests/{cust_req_id}/approve", headers=headers)
+    assert res_cust_approve.status_code == 200
+
+    # Customer account should now resolve as Vendor everywhere (by UID even when contact email differs)
+    res_req_st = client.get("/api/vendor-requests/status?email=owner.personal@example.com", headers=cust_headers)
+    assert res_req_st.status_code == 200 and res_req_st.get_json()["has_shop"] is True and res_req_st.get_json()["status"] == "approved"
+
+    res_cust_prof = client.get("/api/customer/profile", headers=cust_headers)
+    assert res_cust_prof.status_code == 200 and res_cust_prof.get_json()["role"] == "vendor" and res_cust_prof.get_json()["has_approved_shop"] is True
+
+    res_my_shop = client.get("/api/vendor/my-shop", headers=cust_headers)
+    assert res_my_shop.status_code == 200 and res_my_shop.get_json()["has_shop"] is True
+    assert res_my_shop.get_json()["vendor"]["name"] == "Pai Coastal Pickles"
+    print("✓ Customer -> Approved Vendor Role Upgrade & UID Shop Unlock: Passed")
+finally:
+    app_module.verify_firebase_id_token = orig_fb_verify
+
 print("==================================================")
-print("  ALL 17 TESTS PASSED PERFECTLY!")
+print("  ALL 18 TESTS PASSED PERFECTLY!")
 print("==================================================")
 _tmp_dir.cleanup()

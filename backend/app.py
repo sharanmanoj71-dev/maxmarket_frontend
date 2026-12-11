@@ -1561,8 +1561,8 @@ def get_current_user_from_request():
     ).fetchone()
 
     req_row = db.execute(
-        "SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC",
-        (email,)
+        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
+        (uid, uid, email)
     ).fetchone()
 
     role = "customer"
@@ -1726,8 +1726,8 @@ def auth_verify_token():
     ).fetchone()
 
     req_row = db.execute(
-        "SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC",
-        (email,)
+        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
+        (uid, uid, email)
     ).fetchone()
 
     role = "customer"
@@ -2631,17 +2631,20 @@ def admin_reject_upi_qr(vendor_id):
 @app.route("/api/vendor-requests/status", methods=["GET"])
 def check_vendor_request_status():
     email = request.args.get("email", "").strip().lower()
-    if not email:
-        user = get_current_user_from_request()
-        if user and user.get("email"):
-            email = user["email"]
+    user = get_current_user_from_request()
+    uid = user["uid"] if user else None
+    if not email and user and user.get("email"):
+        email = user["email"].strip().lower()
 
-    if not email:
+    if not email and not uid:
         return jsonify({"has_request": False, "status": "none"})
 
     db = get_db()
-    # Check if active vendor exists
-    v = db.execute("SELECT * FROM vendors WHERE lower(email) = ? AND status = 'active'", (email,)).fetchone()
+    # Check if active vendor exists (by authenticated user UID or email)
+    v = db.execute(
+        "SELECT * FROM vendors WHERE ((? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '')) AND status = 'active'",
+        (uid, uid, email)
+    ).fetchone()
     if v:
         return jsonify({
             "has_request": True,
@@ -2651,8 +2654,11 @@ def check_vendor_request_status():
             "vendor": dict(v)
         })
 
-    # Check request table
-    r = db.execute("SELECT * FROM vendor_requests WHERE lower(email) = ? ORDER BY created_at DESC", (email,)).fetchone()
+    # Check request table (by authenticated user UID or email)
+    r = db.execute(
+        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
+        (uid, uid, email)
+    ).fetchone()
     if r:
         return jsonify({
             "has_request": True,
@@ -2748,9 +2754,14 @@ def approve_vendor_request(id):
     vendor_id = "ven-" + str(uuid.uuid4())[:8]
     logo_url = "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80"
     
-    # Associate owner UID if user exists
-    user_row = db.execute("SELECT id FROM users WHERE lower(email) = lower(?)", (req_row["email"],)).fetchone()
-    owner_user_id = user_row["id"] if user_row else (req_row["owner_user_id"] or ("user-" + str(uuid.uuid4())[:8]))
+    # Associate owner UID if user exists (match by owner_user_id first, then email)
+    req_owner_uid = req_row["owner_user_id"] if "owner_user_id" in req_row.keys() else None
+    user_row = None
+    if req_owner_uid:
+        user_row = db.execute("SELECT id, role FROM users WHERE id = ?", (req_owner_uid,)).fetchone()
+    if not user_row and req_row["email"]:
+        user_row = db.execute("SELECT id, role FROM users WHERE lower(email) = lower(?)", (req_row["email"],)).fetchone()
+    owner_user_id = user_row["id"] if user_row else (req_owner_uid or ("user-" + str(uuid.uuid4())[:8]))
 
     db.execute("""
         INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
@@ -2768,9 +2779,10 @@ def approve_vendor_request(id):
         logo_url
     ))
 
-    # Also upgrade user role to 'vendor'
+    # Also upgrade user role to 'vendor' without overwriting existing profile/admin data
     if user_row:
-        db.execute("UPDATE users SET role = 'vendor' WHERE id = ?", (user_row["id"],))
+        if user_row["role"] != "admin":
+            db.execute("UPDATE users SET role = 'vendor', updated_at = datetime('now') WHERE id = ?", (user_row["id"],))
     else:
         db.execute("""
             INSERT OR REPLACE INTO users (id, email, full_name, phone, role)

@@ -222,6 +222,14 @@
             </div>
           </div>
 
+          <div id="profileVendorCard" class="card hidden" style="background:#f0faf3;border:1px solid #86efac;">
+            <h3 style="margin-top:0;font-size:16px;color:#166534;">🏪 Vendor Store Approved!</h3>
+            <p id="profileVendorShopName" style="font-size:12px;color:#14532d;margin:0 0 12px;">Your shop is live on MAXMARKET. Open your Vendor Dashboard to upload your UPI QR code, manage products, and view orders.</p>
+            <a href="/admin.html" class="primary" style="display:block;text-align:center;text-decoration:none;background:#16a34a;color:#fff;padding:11px;border-radius:8px;font-size:13px;font-weight:700;">
+              🏪 Open Vendor Store Dashboard →
+            </a>
+          </div>
+
           <div class="card">
             <h3 style="margin-top:0;font-size:16px;">Recent Orders</h3>
             <div id="profileRecentOrders" style="font-size:12px;color:#64748b;">
@@ -399,8 +407,16 @@
           $('#heroAvatarInitial').textContent = name.charAt(0).toUpperCase();
           $('#heroFullName').textContent = name;
           $('#heroEmail').textContent = prof.email || user.email || '';
-          $('#heroRoleBadge').textContent = (prof.role || 'customer').toUpperCase();
-          $('#summaryRole').textContent = (prof.role || 'customer').toUpperCase();
+          const isApprovedVendor = Boolean(prof.role === 'vendor' || prof.has_approved_shop);
+          const effectiveRole = (prof.role === 'admin') ? 'ADMIN' : (isApprovedVendor ? 'VENDOR' : (prof.role || 'customer').toUpperCase());
+          $('#heroRoleBadge').textContent = effectiveRole;
+          $('#summaryRole').textContent = effectiveRole;
+          if ($('#profileVendorCard')) {
+            $('#profileVendorCard').classList.toggle('hidden', !isApprovedVendor);
+            if (isApprovedVendor && prof.vendor?.name && $('#profileVendorShopName')) {
+              $('#profileVendorShopName').textContent = `${prof.vendor.name} is live on MAXMARKET. Open your Vendor Dashboard to upload your UPI QR code, manage products, and view orders.`;
+            }
+          }
           $('#summaryCity').textContent = prof.city || 'Moodbidri, Mangaluru';
 
           $('#editFullName').value = prof.full_name || '';

@@ -73,7 +73,7 @@ async function acceptSession(userData, token = null) {
     }
 
     if (!isVendorView && profileRes.role !== 'admin' && user.email !== 'vsssteam05@gmail.com' && !window.sessionStorage.getItem('mm_admin_token')) {
-      throw new Error('This account (' + (user.email || 'user') + ') does not have an approved shop or admin privileges.');
+      throw new Error('This account (' + (user.email || 'user') + ') does not have an approved shop or admin privileges yet.');
     }
 
     setAuthView(true);
@@ -88,9 +88,6 @@ async function acceptSession(userData, token = null) {
     window.sessionStorage.removeItem('mm_user_role');
     setAuthView(false);
     msg('authMsg', e.message);
-    if (window.mmFirebaseAuth?.currentUser) {
-      await window.mmFirebaseAuth.signOut().catch(() => {});
-    }
   }
 }
 
@@ -177,6 +174,8 @@ function configurePortalRoleUI() {
 // Auth Handlers
 $('loginBtn').onclick = async () => {
   try {
+    window.sessionStorage.removeItem('mm_admin_token');
+    window.sessionStorage.removeItem('mm_user_role');
     msg('authMsg', 'Signing in with Firebase…');
     const cred = await window.mmFirebaseAuth.signInWithEmailAndPassword($('email').value.trim(), $('password').value);
     await acceptSession(cred.user);
@@ -187,6 +186,8 @@ $('loginBtn').onclick = async () => {
 
 $('googleLoginBtn').onclick = async () => {
   try {
+    window.sessionStorage.removeItem('mm_admin_token');
+    window.sessionStorage.removeItem('mm_user_role');
     msg('authMsg', 'Connecting with Google…');
     const cred = await window.mmFirebaseAuth.signInWithPopup(window.mmGoogleProvider);
     await acceptSession(cred.user);
@@ -500,6 +501,14 @@ window.approveVendorRequest = async function (id) {
   if (!confirm('Approve this shop? This will automatically create an active vendor in the catalog.')) return;
   try {
     const res = await window.mmApiFetch(`/vendor-requests/${id}/approve`, { method: 'POST' });
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('maxmarket-vendors');
+        ch.postMessage({ type: 'vendor-approved', vendorId: res.vendor_id });
+        ch.close();
+      }
+      localStorage.setItem('mm-vendor-signal', String(Date.now()));
+    } catch {}
     alert(res.message || 'Shop enabled successfully!');
     await loadAll();
   } catch (err) {
