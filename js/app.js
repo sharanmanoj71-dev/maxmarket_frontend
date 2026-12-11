@@ -1,4 +1,4 @@
-let categories = [], vendors = [], products = [], vendorRequests = [], riderRequests = [], orders = [], qrSubmissions = [], paymentSubmissions = [], user = null;
+let categories = [], vendors = [], products = [], vendorRequests = [], riderRequests = [], orders = [], orderAnalyticsData = null, user = null;
 let currentVendorShop = null;
 let isVendorView = false;
 let selectedGoogleImageUrl = '';
@@ -8,23 +8,9 @@ let currentTab = 'catalog';
 
 function paymentBadgeClass(status) {
   const s = String(status || '').toUpperCase();
-  if (s.includes('PAID')) return 'pay-paid';
-  if (s.includes('PENDING VERIFICATION')) return 'pay-pending';
+  if (s.includes('PAID') || s.includes('CASH COLLECTED')) return 'pay-paid';
   if (s.includes('REJECTED') || s.includes('CANCELLED')) return 'pay-rejected';
   return 'pay-awaiting';
-}
-
-async function fetchProtectedImageUrl(url) {
-  if (!url) return '';
-  const token = await window.mmGetIdToken();
-  const baseOrigin = (window.MAXMARKET_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
-  const fullUrl = url.startsWith('http') ? url : (baseOrigin + url);
-  const res = await fetch(fullUrl, {
-    headers: token ? { Authorization: 'Bearer ' + token } : {}
-  });
-  if (!res.ok) throw new Error('Unable to load protected image (' + res.status + ')');
-  const blob = await res.blob();
-  return URL.createObjectURL(blob);
 }
 
 const $ = id => document.getElementById(id);
@@ -112,19 +98,14 @@ function configurePortalRoleUI() {
     rolePill.style.color = '#027a48';
 
     $('catalogHeading').textContent = 'My Store Products';
-    $('catalogSub').textContent = `Manage products from ${currentVendorShop.name} available for COD & Online UPI.`;
+    $('catalogSub').textContent = `Manage products from ${currentVendorShop.name} available for Cash on Delivery.`;
     $('ordersHeading').textContent = 'My Customer Orders';
-    $('ordersSub').textContent = `COD and Online UPI orders placed for ${currentVendorShop.name}. Accept incoming UPI payment requests before processing.`;
+    $('ordersSub').textContent = `Cash on Delivery orders placed for ${currentVendorShop.name}. Confirm orders to notify Moodbidri riders.`;
 
     tabVendors?.classList.add('hidden');
     tabRequests?.classList.add('hidden');
     tabCategories?.classList.add('hidden');
     $('tabRiderrequestsBtn')?.classList.add('hidden');
-    $('tabQrapprovalBtn')?.classList.add('hidden');
-    $('tabPaymentsBtn')?.classList.remove('hidden');
-    if ($('tabPaymentsLabel')) $('tabPaymentsLabel').textContent = '💳 Payment Requests';
-    if ($('paymentsHeading')) $('paymentsHeading').textContent = 'Customer UPI Payment Requests';
-    if ($('paymentsSub')) $('paymentsSub').textContent = `Verify incoming UPI UTR numbers and screenshots for ${currentVendorShop.name}, then accept or reject each payment request.`;
     $('tabCouponsBtn')?.classList.add('hidden');
     $('tabGeofenceBtn')?.classList.add('hidden');
     tabMyShop?.classList.remove('hidden');
@@ -139,29 +120,23 @@ function configurePortalRoleUI() {
     $('myShopCityInput').value = currentVendorShop.city || '';
     $('myShopAddressInput').value = currentVendorShop.address || '';
     $('myShopDescInput').value = currentVendorShop.description || '';
-    renderVendorUpiSettings();
   } else {
     // PLATFORM ADMINISTRATOR VIEW
     portalTitle.textContent = 'Max Market';
-    portalSub.textContent = 'Admin Control Center · Catalog, Vendors, Payments & Orders';
+    portalSub.textContent = 'Admin Control Center · Catalog, Vendors & COD Orders';
     rolePill.textContent = '⚙️ Administrator';
     rolePill.style.background = '#e0f2fe';
     rolePill.style.color = '#0369a1';
 
     $('catalogHeading').textContent = 'Product Catalog';
-    $('catalogSub').textContent = 'Manage marketplace products available for Cash on Delivery & UPI.';
-    $('ordersHeading').textContent = 'Marketplace Orders (COD & UPI)';
-    $('ordersSub').textContent = 'Track Cash on Delivery and verified Online UPI orders.';
+    $('catalogSub').textContent = 'Manage marketplace products available for Cash on Delivery.';
+    $('ordersHeading').textContent = 'Marketplace Orders (Cash on Delivery)';
+    $('ordersSub').textContent = 'Track and fulfill Cash on Delivery orders across Moodbidri & Mangaluru.';
 
     tabVendors?.classList.remove('hidden');
     tabRequests?.classList.remove('hidden');
     tabCategories?.classList.remove('hidden');
     $('tabRiderrequestsBtn')?.classList.remove('hidden');
-    $('tabQrapprovalBtn')?.classList.remove('hidden');
-    $('tabPaymentsBtn')?.classList.remove('hidden');
-    if ($('tabPaymentsLabel')) $('tabPaymentsLabel').textContent = '💳 Online Payment Verification';
-    if ($('paymentsHeading')) $('paymentsHeading').textContent = 'Online Payment Verification';
-    if ($('paymentsSub')) $('paymentsSub').textContent = 'Independently verify UTR / Transaction IDs against your bank or UPI records before confirming payment.';
     $('tabCouponsBtn')?.classList.remove('hidden');
     $('tabGeofenceBtn')?.classList.remove('hidden');
     tabMyShop?.classList.add('hidden');
@@ -241,10 +216,6 @@ $('logoutBtn').onclick = async () => {
   window.sessionStorage.removeItem('mm_user_role');
   user = null;
   currentVendorShop = null;
-  if ($('myShopUpiIdInput')) $('myShopUpiIdInput').value = '';
-  if ($('myShopQrInput')) $('myShopQrInput').value = '';
-  if ($('myShopQrMsg')) $('myShopQrMsg').textContent = '';
-  if ($('myShopQrPreviewWrap')) $('myShopQrPreviewWrap').classList.add('hidden');
   if (window.mmFirebaseAuth?.currentUser) {
     await window.mmFirebaseAuth.signOut().catch(() => {});
   }
@@ -292,40 +263,36 @@ async function init() {
 async function loadAll() {
   try {
     if (isVendorView && currentVendorShop) {
-      const [myShopData, catsRes, vendorPays] = await Promise.all([
+      const [myShopData, catsRes, analyticsRes] = await Promise.all([
         window.mmApiFetch('/vendor/my-shop'),
         window.mmApiFetch('/categories').catch(() => []),
-        window.mmApiFetch('/vendor/payments').catch(() => [])
+        window.mmApiFetch('/orders/analytics').catch(() => null)
       ]);
       currentVendorShop = myShopData.vendor || currentVendorShop;
       products = myShopData.products || [];
       orders = myShopData.orders || [];
       categories = catsRes || [];
-      paymentSubmissions = vendorPays || [];
+      orderAnalyticsData = analyticsRes;
 
-      const pendingPays = paymentSubmissions.filter(x => x.payment_status === 'PENDING VERIFICATION').length;
       $('vendorProductCount').textContent = products.length;
       $('vendorOrderCount').textContent = orders.length;
-      const totalVolume = orders.reduce((sum, o) => sum + (o.vendor_subtotal || o.total_amount || 0), 0);
+      const totalVolume = orders.filter(o => o.order_status !== 'Cancelled').reduce((sum, o) => sum + (o.vendor_subtotal || o.total_amount || 0), 0);
       $('vendorTotalEarnings').textContent = money(totalVolume);
       $('tabOrderBadge').textContent = orders.filter(x => x.order_status === 'Pending').length;
-      if ($('tabPaymentBadge')) $('tabPaymentBadge').textContent = pendingPays;
 
       renderSelects();
       renderProducts();
       renderOrders();
-      renderPaymentVerifications();
-      renderVendorUpiSettings();
+      renderOrdersAnalytics();
     } else {
-      const [c, v, p, r, o, rr, qrs, pays] = await Promise.all([
+      const [c, v, p, r, o, rr, analyticsRes] = await Promise.all([
         window.mmApiFetch('/categories').catch(() => []),
         window.mmApiFetch('/vendors').catch(() => []),
         window.mmApiFetch('/products').catch(() => []),
         window.mmApiFetch('/vendor-requests').catch(() => []),
         window.mmApiFetch('/orders').catch(() => []),
         window.mmApiFetch('/delivery-partner/requests').catch(() => []),
-        window.mmApiFetch('/admin/upi-qrs').catch(() => []),
-        window.mmApiFetch('/admin/payments').catch(() => [])
+        window.mmApiFetch('/orders/analytics').catch(() => null)
       ]);
 
       categories = c || [];
@@ -334,14 +301,11 @@ async function loadAll() {
       vendorRequests = r || [];
       orders = o || [];
       riderRequests = rr || [];
-      qrSubmissions = qrs || [];
-      paymentSubmissions = pays || [];
+      orderAnalyticsData = analyticsRes;
 
       const pendingRequests = vendorRequests.filter(x => x.status === 'pending').length;
       const pendingRiderReqs = riderRequests.filter(x => x.status === 'pending').length;
       const pendingOrders = orders.filter(x => x.order_status === 'Pending').length;
-      const pendingQrs = qrSubmissions.filter(x => x.qr_approval_status === 'pending').length;
-      const pendingPayments = paymentSubmissions.filter(x => x.payment_status === 'PENDING VERIFICATION').length;
 
       $('productCount').textContent = products.length;
       $('vendorCount').textContent = vendors.length;
@@ -352,8 +316,6 @@ async function loadAll() {
       $('tabReqBadge').textContent = pendingRequests;
       if ($('tabRiderReqBadge')) $('tabRiderReqBadge').textContent = pendingRiderReqs;
       $('tabOrderBadge').textContent = pendingOrders;
-      if ($('tabQrBadge')) $('tabQrBadge').textContent = pendingQrs;
-      if ($('tabPaymentBadge')) $('tabPaymentBadge').textContent = pendingPayments;
 
       renderSelects();
       renderProducts();
@@ -361,8 +323,7 @@ async function loadAll() {
       renderVendorRequests();
       renderRiderRequests();
       renderOrders();
-      renderQrApprovals();
-      renderPaymentVerifications();
+      renderOrdersAnalytics();
       renderCategoriesList();
     }
     adminNotifController?.refresh();
@@ -375,7 +336,7 @@ async function loadAll() {
 // --- Tab Switching ---
 window.switchTab = function (tab) {
   currentTab = tab;
-  ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'qrapproval', 'payments', 'myshop', 'categories', 'coupons', 'geofence', 'ai'].forEach(t => {
+  ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'myshop', 'categories', 'coupons', 'geofence', 'ai'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
     const sec = $(`${t}Section`);
     if (btn) btn.classList.toggle('active', t === tab);
@@ -388,10 +349,6 @@ window.switchTab = function (tab) {
     loadDeliveryGeofenceSettings();
   } else if (tab === 'coupons') {
     loadCouponsAdmin();
-  } else if (tab === 'qrapproval') {
-    renderQrApprovals();
-  } else if (tab === 'payments') {
-    renderPaymentVerifications();
   }
 
   $('vendorFormPage').classList.add('hidden');
@@ -399,7 +356,7 @@ window.switchTab = function (tab) {
 };
 
 function showPage(page) {
-  ['catalogSection', 'vendorsSection', 'requestsSection', 'riderrequestsSection', 'ordersSection', 'qrapprovalSection', 'paymentsSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'riderrequestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'aiSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -643,12 +600,6 @@ function renderOrders() {
       </div>
     `).join('') || '<div class="muted">No items list</div>';
 
-    const isUpi = o.payment_method === 'Online Payment (UPI)';
-    const upiPaid = !isUpi || (o.payment_status === 'Paid' && Boolean(o.payment_verified));
-    const txLine = o.latest_payment?.transaction_id
-      ? `<span class="muted" style="font-size:12px;margin-left:8px;">UTR: <b>${escapeHtml(o.latest_payment.transaction_id)}</b></span>`
-      : '';
-
     return `
       <div class="admin-order-card">
         <div class="row" style="margin-bottom:8px;">
@@ -657,7 +608,7 @@ function renderOrders() {
             <span class="muted" style="font-size:12px;">Placed on: ${new Date(o.created_at).toLocaleString()}</span>
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            ${o.order_status === 'Pending' && upiPaid ? `
+            ${o.order_status === 'Pending' ? `
               <button type="button" onclick="updateOrderStatus('${o.id}', 'Confirmed')" style="background:#16a34a;color:#fff;border:0;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;margin:0;">
                 ✅ Confirm &amp; Notify Riders
               </button>
@@ -665,12 +616,12 @@ function renderOrders() {
             <label style="font-size:12px;font-weight:700;">Status:</label>
             <select class="order-status-select" onchange="updateOrderStatus('${o.id}', this.value)">
               <option value="Pending" ${o.order_status === 'Pending' ? 'selected' : ''}>Pending</option>
-              <option value="Confirmed" ${o.order_status === 'Confirmed' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Confirmed</option>
-              <option value="Packed" ${o.order_status === 'Packed' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Packed</option>
-              <option value="Ready for Pickup" ${o.order_status === 'Ready for Pickup' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Ready for Pickup</option>
+              <option value="Confirmed" ${o.order_status === 'Confirmed' ? 'selected' : ''}>Confirmed</option>
+              <option value="Packed" ${o.order_status === 'Packed' ? 'selected' : ''}>Packed</option>
+              <option value="Ready for Pickup" ${o.order_status === 'Ready for Pickup' ? 'selected' : ''}>Ready for Pickup</option>
               ${o.order_status === 'Assigned' ? '<option value="Assigned" selected disabled>Assigned to Rider</option>' : ''}
-              <option value="Out for Delivery" ${o.order_status === 'Out for Delivery' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>Out for Delivery</option>
-              <option value="Delivered" ${o.order_status === 'Delivered' ? 'selected' : ''} ${!upiPaid ? 'disabled' : ''}>${isUpi ? 'Delivered' : 'Delivered (Cash Collected)'}</option>
+              <option value="Out for Delivery" ${o.order_status === 'Out for Delivery' ? 'selected' : ''}>Out for Delivery</option>
+              <option value="Delivered" ${o.order_status === 'Delivered' ? 'selected' : ''}>Delivered (Cash Collected)</option>
               <option value="Cancelled" ${o.order_status === 'Cancelled' ? 'selected' : ''}>Cancelled</option>
             </select>
           </div>
@@ -708,29 +659,64 @@ function renderOrders() {
 
         <div class="row" style="border-top:1px dashed #cbd5e1;padding-top:8px;">
           <div>
-            <span style="font-size:12px;font-weight:700;color:#0f172a;">${isUpi ? '📲 Online Payment (UPI)' : '💵 Cash on Delivery (COD)'}</span>
+            <span style="font-size:12px;font-weight:700;color:#0f172a;">💵 Cash on Delivery (COD)</span>
             <span class="pay-badge ${paymentBadgeClass(o.payment_status)}" style="margin-left:6px;">${escapeHtml(o.payment_status || 'Pending')}</span>
-            ${txLine}
-            ${isUpi && !upiPaid ? `
-              <div class="muted" style="font-size:11px;margin-top:4px;">
-                ${o.latest_payment?.payment_status === 'PENDING VERIFICATION'
-                  ? 'Customer submitted UPI proof — verify and accept payment before processing this order.'
-                  : 'Awaiting valid UPI payment proof & verification before processing this order.'}
-              </div>
-              ${o.latest_payment?.payment_status === 'PENDING VERIFICATION' ? `
-                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-                  ${o.latest_payment.screenshot_url ? `<button type="button" class="secondary small" style="margin:0;" onclick="viewPaymentScreenshot('${escapeAttr(o.latest_payment.screenshot_url)}', '${escapeAttr(o.id)}', '${escapeAttr(o.latest_payment.transaction_id)}', '${escapeAttr(o.latest_payment.id)}', '${escapeAttr(o.latest_payment.payment_status)}')">🖼️ View Screenshot</button>` : ''}
-                  <button type="button" class="btn-approve" style="padding:5px 10px;font-size:12px;margin:0;" onclick="confirmUpiPayment('${escapeAttr(o.latest_payment.id)}')">✓ Accept Payment</button>
-                  <button type="button" class="btn-reject" style="padding:5px 10px;font-size:12px;margin:0;" onclick="rejectUpiPayment('${escapeAttr(o.latest_payment.id)}')">✕ Reject</button>
-                </div>
-              ` : ''}
-            ` : ''}
           </div>
-          <span style="font-size:16px;font-weight:800;color:#0b3d91;">${isUpi ? 'Order Total' : 'Total to Collect'}: ${money(o.vendor_subtotal || o.total_amount)}</span>
+          <span style="font-size:16px;font-weight:800;color:#0b3d91;">Total to Collect: ${money(o.vendor_subtotal || o.total_amount)}</span>
         </div>
       </div>
     `;
   }).join('');
+}
+
+function renderOrdersAnalytics() {
+  const bar = $('ordersAnalyticsBar');
+  if (!bar) return;
+  const a = orderAnalyticsData;
+  if (!a) {
+    bar.innerHTML = '';
+    return;
+  }
+  const topProd = (a.top_products && a.top_products[0]) ? `${a.top_products[0].name} (${a.top_products[0].units_sold})` : 'No sales yet';
+  bar.innerHTML = `
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:10px 12px;">
+      <div style="font-size:11px;color:#15803d;font-weight:700;">Delivered COD Revenue</div>
+      <div style="font-size:18px;font-weight:800;color:#14532d;">${money(a.total_delivered_revenue)}</div>
+      <div style="font-size:11px;color:#166534;">${a.delivered_orders} order(s) delivered</div>
+    </div>
+    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;">
+      <div style="font-size:11px;color:#1d4ed8;font-weight:700;">Pending COD Collection</div>
+      <div style="font-size:18px;font-weight:800;color:#1e3a8a;">${money(a.pending_cod_collection)}</div>
+      <div style="font-size:11px;color:#1d4ed8;">${a.pending_cod_orders + a.active_delivery_orders} active order(s)</div>
+    </div>
+    <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:10px 12px;">
+      <div style="font-size:11px;color:#c2410c;font-weight:700;">Cancelled Orders</div>
+      <div style="font-size:18px;font-weight:800;color:#9a3412;">${a.cancelled_orders}</div>
+      <div style="font-size:11px;color:#c2410c;">Stock auto-restored</div>
+    </div>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;">
+      <div style="font-size:11px;color:#475569;font-weight:700;">Top Selling Product</div>
+      <div style="font-size:13px;font-weight:800;color:#0f172a;margin-top:3px;">${escapeHtml(topProd)}</div>
+    </div>
+  `;
+}
+
+if ($('exportOrdersCsvBtn')) {
+  $('exportOrdersCsvBtn').onclick = () => {
+    if (!orders.length) return alert('No orders to export yet.');
+    const escCsv = val => '"' + String(val ?? '').replace(/"/g, '""') + '"';
+    const header = ['Order ID', 'Status', 'Payment Status', 'Customer', 'Phone', 'Email', 'Address', 'City', 'Total (INR)', 'Rider', 'Created At'];
+    const rows = orders.map(o => [
+      o.id, o.order_status, o.payment_status, o.customer_name, o.customer_phone, o.customer_email || '',
+      `${o.delivery_address || ''} ${o.delivery_area || ''}`.trim(), o.delivery_city || '',
+      Number(o.vendor_subtotal || o.total_amount || 0).toFixed(2), o.delivery_partner_name || 'Unassigned', o.created_at || ''
+    ].map(escCsv).join(','));
+    const blob = new Blob([[header.map(escCsv).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `maxmarket-cod-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+  };
 }
 
 $('orderSearch').oninput = renderOrders;
@@ -1568,267 +1554,6 @@ if ($('runLocationTestBtn')) {
   };
 }
 
-// --- Vendor UPI Payment Settings ---
-function renderVendorUpiSettings() {
-  if (!currentVendorShop) return;
-  const upiInput = $('myShopUpiIdInput');
-  if (upiInput) upiInput.value = currentVendorShop.upi_id || '';
-
-  const status = (currentVendorShop.qr_approval_status || 'none').toLowerCase();
-  const badge = $('myShopQrStatusBadge');
-  if (badge) {
-    const labelMap = {
-      none: 'Not Uploaded',
-      pending: 'Pending Admin Approval',
-      approved: 'Approved (Live)',
-      rejected: 'Rejected'
-    };
-    const clsMap = {
-      none: 'pay-awaiting',
-      pending: 'pay-pending',
-      approved: 'pay-paid',
-      rejected: 'pay-rejected'
-    };
-    badge.textContent = labelMap[status] || status;
-    badge.className = 'pay-badge ' + (clsMap[status] || 'pay-awaiting');
-  }
-
-  const rejBox = $('myShopQrRejectionReason');
-  if (rejBox) {
-    if (status === 'rejected' && currentVendorShop.qr_rejection_reason) {
-      rejBox.textContent = 'Rejection reason: ' + currentVendorShop.qr_rejection_reason + ' — Please upload a new QR code.';
-      rejBox.classList.remove('hidden');
-    } else {
-      rejBox.classList.add('hidden');
-      rejBox.textContent = '';
-    }
-  }
-
-  const wrap = $('myShopQrPreviewWrap');
-  const img = $('myShopQrPreviewImg');
-  if (wrap && img) {
-    if (currentVendorShop.upi_qr_url) {
-      wrap.classList.remove('hidden');
-      fetchProtectedImageUrl(currentVendorShop.upi_qr_url)
-        .then(blobUrl => { img.src = blobUrl; })
-        .catch(() => { img.removeAttribute('src'); });
-    } else {
-      wrap.classList.add('hidden');
-    }
-  }
-}
-
-if ($('uploadUpiQrBtn')) {
-  $('uploadUpiQrBtn').onclick = async () => {
-    const file = $('myShopQrInput')?.files[0];
-    const upiId = ($('myShopUpiIdInput')?.value || '').trim();
-    if (!file) return msg('myShopQrMsg', 'Please select a PNG, JPG, or JPEG QR image.');
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (!['png', 'jpg', 'jpeg'].includes(ext)) {
-      return msg('myShopQrMsg', 'Unsupported format. Please upload PNG, JPG, or JPEG.');
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      return msg('myShopQrMsg', 'QR image must be under 5 MB.');
-    }
-
-    const fd = new FormData();
-    fd.append('qr_image', file);
-    if (upiId) fd.append('upi_id', upiId);
-
-    try {
-      msg('myShopQrMsg', 'Uploading QR code and sending to Admin for approval…', true);
-      const res = await window.mmApiFetch('/vendor/upi-qr', { method: 'POST', body: fd });
-      currentVendorShop = res.vendor || currentVendorShop;
-      $('myShopQrInput').value = '';
-      renderVendorUpiSettings();
-      msg('myShopQrMsg', res.message || 'UPI QR submitted for Admin approval!', true);
-    } catch (err) {
-      msg('myShopQrMsg', err.message);
-    }
-  };
-}
-
-// --- Admin: Vendor QR Approval ---
-function hydrateProtectedImages(container) {
-  if (!container) return;
-  container.querySelectorAll('img[data-protected-src]').forEach(img => {
-    const url = img.dataset.protectedSrc;
-    if (!url) return;
-    fetchProtectedImageUrl(url)
-      .then(blobUrl => { img.src = blobUrl; })
-      .catch(() => { img.alt = 'Preview unavailable'; });
-  });
-}
-
-window.renderQrApprovals = function () {
-  const container = $('qrApprovalBody');
-  if (!container) return;
-  const filter = $('qrApprovalFilter')?.value || '';
-  const list = qrSubmissions.filter(q => !filter || q.qr_approval_status === filter);
-  if (!list.length) {
-    container.innerHTML = '<div class="empty-state">No vendor QR submissions match this filter.</div>';
-    return;
-  }
-
-  container.innerHTML = list.map(v => {
-    const status = (v.qr_approval_status || 'pending').toLowerCase();
-    const cls = status === 'approved' ? 'pay-paid' : status === 'rejected' ? 'pay-rejected' : 'pay-pending';
-    return `
-      <div class="request-card">
-        <div class="req-header">
-          <div>
-            <h3 style="margin:0;">${escapeHtml(v.name)}</h3>
-            <span class="muted" style="font-size:12px;">Owner: ${escapeHtml(v.owner_name || 'N/A')} · Submitted: ${v.qr_submitted_at ? new Date(v.qr_submitted_at).toLocaleString() : 'N/A'}</span>
-          </div>
-          <span class="pay-badge ${cls}">${escapeHtml(status)}</span>
-        </div>
-        <div class="row" style="align-items:flex-start;margin:10px 0;">
-          <div>
-            ${v.upi_qr_url ? `<img class="qr-thumb" data-protected-src="${escapeAttr(v.upi_qr_url)}" alt="QR for ${escapeAttr(v.name)}">` : '<div class="muted">No QR image</div>'}
-          </div>
-          <div style="flex:1;font-size:13px;">
-            <p style="margin:4px 0;"><b>Shop Name:</b> ${escapeHtml(v.name)}</p>
-            <p style="margin:4px 0;"><b>Vendor Name:</b> ${escapeHtml(v.owner_name || 'N/A')}</p>
-            <p style="margin:4px 0;"><b>UPI ID:</b> ${escapeHtml(v.upi_id || 'Not provided (static QR)')}</p>
-            <p style="margin:4px 0;"><b>Email / Phone:</b> ${escapeHtml(v.email || '')} · ${escapeHtml(v.phone || '')}</p>
-            ${v.qr_rejection_reason ? `<p style="margin:6px 0;color:#b91c1c;"><b>Rejection Reason:</b> ${escapeHtml(v.qr_rejection_reason)}</p>` : ''}
-          </div>
-        </div>
-        ${status === 'pending' ? `
-          <div class="req-actions">
-            <button class="btn-reject" onclick="rejectVendorQr('${v.id}')">Reject</button>
-            <button class="btn-approve" onclick="approveVendorQr('${v.id}')">Approve QR</button>
-          </div>
-        ` : ''}
-      </div>
-    `;
-  }).join('');
-  hydrateProtectedImages(container);
-};
-
-window.approveVendorQr = async function (vendorId) {
-  if (!confirm('Approve this vendor UPI QR code and make it available at customer checkout?')) return;
-  try {
-    const res = await window.mmApiFetch(`/admin/upi-qrs/${vendorId}/approve`, { method: 'POST', body: {} });
-    alert(res.message);
-    await loadAll();
-  } catch (err) {
-    alert('Approval failed: ' + err.message);
-  }
-};
-
-window.rejectVendorQr = async function (vendorId) {
-  const reason = prompt('Enter reason for rejecting this UPI QR code:');
-  if (!reason || !reason.trim()) return;
-  try {
-    const res = await window.mmApiFetch(`/admin/upi-qrs/${vendorId}/reject`, {
-      method: 'POST',
-      body: { rejection_reason: reason.trim() }
-    });
-    alert(res.message);
-    await loadAll();
-  } catch (err) {
-    alert('Rejection failed: ' + err.message);
-  }
-};
-
-// --- Admin: Online Payment Verification ---
-window.renderPaymentVerifications = function () {
-  const container = $('paymentsVerifyBody');
-  if (!container) return;
-  const filter = $('paymentStatusFilter')?.value || '';
-  const list = paymentSubmissions.filter(p => !filter || p.payment_status === filter);
-  if (!list.length) {
-    container.innerHTML = '<div class="empty-state">No UPI payment submissions match this filter.</div>';
-    return;
-  }
-
-  container.innerHTML = list.map(p => `
-    <div class="request-card">
-      <div class="req-header">
-        <div>
-          <h3 style="margin:0;">Order ${escapeHtml(p.order_id)} · ${money(p.amount)}</h3>
-          <span class="muted" style="font-size:12px;">Submitted: ${p.submitted_at ? new Date(p.submitted_at).toLocaleString() : 'N/A'}</span>
-        </div>
-        <span class="pay-badge ${paymentBadgeClass(p.payment_status)}">${escapeHtml(p.payment_status)}</span>
-      </div>
-      <div class="req-details">
-        <div><b>Customer:</b> ${escapeHtml(p.customer_name)}<br><small class="muted">${escapeHtml(p.customer_phone || '')} · ${escapeHtml(p.customer_email || '')}</small></div>
-        <div><b>Shop:</b> ${escapeHtml(p.vendor_name || 'Local Shop')}<br><small class="muted">Order Status: ${escapeHtml(p.order_status)}</small></div>
-        <div><b>Transaction ID / UTR:</b><br><code style="font-size:13px;font-weight:800;color:#0b3d91;">${escapeHtml(p.transaction_id)}</code></div>
-        ${p.delivery_address ? `<div><b>Delivery Address:</b><br><small class="muted">${escapeHtml(p.delivery_address)}</small></div>` : ''}
-      </div>
-      ${p.rejection_reason ? `<p style="color:#b91c1c;font-size:12px;margin:6px 0;"><b>Rejection Reason:</b> ${escapeHtml(p.rejection_reason)}</p>` : ''}
-      ${p.verified_at ? `<p class="muted" style="font-size:11px;margin:4px 0;">Verified by ${escapeHtml(p.verified_by || 'admin')} on ${new Date(p.verified_at).toLocaleString()}</p>` : ''}
-      <div class="req-actions" style="flex-wrap:wrap;">
-        <button class="secondary" style="margin:0;" onclick="viewPaymentScreenshot('${escapeAttr(p.screenshot_url)}', '${escapeAttr(p.order_id)}', '${escapeAttr(p.transaction_id)}', '${escapeAttr(p.id)}', '${escapeAttr(p.payment_status)}')">🖼️ View Screenshot</button>
-        ${p.payment_status === 'PENDING VERIFICATION' ? `
-          <button class="btn-reject" onclick="rejectUpiPayment('${p.id}')">Reject Payment</button>
-          <button class="btn-approve" onclick="confirmUpiPayment('${p.id}')">${isVendorView ? 'Accept Payment (PAID)' : 'Confirm Payment (PAID)'}</button>
-        ` : ''}
-      </div>
-    </div>
-  `).join('');
-};
-
-window.viewPaymentScreenshot = async function (url, orderId, txId, paymentId = '', paymentStatus = '') {
-  try {
-    const canVerify = paymentId && paymentStatus === 'PENDING VERIFICATION';
-    openModal(`
-      <h2>Payment Proof — ${escapeHtml(orderId)}</h2>
-      <p class="muted">Transaction ID / UTR: <b>${escapeHtml(txId)}</b></p>
-      <div id="screenshotPreviewBody" style="text-align:center;padding:16px;">Loading protected screenshot…</div>
-      ${canVerify ? `
-        <div class="req-actions" style="margin-top:12px;justify-content:flex-end;">
-          <button class="btn-reject" onclick="rejectUpiPayment('${escapeAttr(paymentId)}', true)">Reject Payment</button>
-          <button class="btn-approve" onclick="confirmUpiPayment('${escapeAttr(paymentId)}', true)">${isVendorView ? 'Accept Payment (PAID)' : 'Confirm Payment (PAID)'}</button>
-        </div>
-      ` : ''}
-    `);
-    const blobUrl = await fetchProtectedImageUrl(url);
-    const holder = $('screenshotPreviewBody');
-    if (holder) {
-      holder.innerHTML = `<img src="${blobUrl}" class="preview-img" alt="Payment Screenshot">`;
-    }
-  } catch (err) {
-    const holder = $('screenshotPreviewBody');
-    if (holder) holder.innerHTML = `<p class="error">${escapeHtml(err.message)}</p>`;
-  }
-};
-
-window.confirmUpiPayment = async function (paymentId, fromModal = false) {
-  const promptText = isVendorView
-    ? 'Confirm that you have received this UPI payment in your shop bank/UPI app?'
-    : 'Confirm that you have independently verified this UPI transaction in your bank/UPI statement?';
-  if (!confirm(promptText)) return;
-  try {
-    const endpoint = isVendorView ? `/vendor/payments/${paymentId}/confirm` : `/admin/payments/${paymentId}/confirm`;
-    const res = await window.mmApiFetch(endpoint, { method: 'POST', body: {} });
-    if (fromModal) closeModal();
-    alert(res.message);
-    await loadAll();
-  } catch (err) {
-    alert('Confirmation failed: ' + err.message);
-  }
-};
-
-window.rejectUpiPayment = async function (paymentId, fromModal = false) {
-  const reason = prompt('Enter reason for rejecting this payment proof:');
-  if (!reason || !reason.trim()) return;
-  try {
-    const endpoint = isVendorView ? `/vendor/payments/${paymentId}/reject` : `/admin/payments/${paymentId}/reject`;
-    const res = await window.mmApiFetch(endpoint, {
-      method: 'POST',
-      body: { rejection_reason: reason.trim() }
-    });
-    if (fromModal) closeModal();
-    alert(res.message);
-    await loadAll();
-  } catch (err) {
-    alert('Rejection failed: ' + err.message);
-  }
-};
-
 // Modal helpers
 function openModal(contentHtml) {
   $('modalContent').innerHTML = contentHtml;
@@ -1865,8 +1590,6 @@ const adminNotifController = window.MMNotifications?.mount({
     const link = String(notif.link || '');
     if (link.includes('#vendor-requests') && !isVendorView) window.switchTab?.('requests');
     else if (link.includes('#rider-requests') && !isVendorView) window.switchTab?.('riderrequests');
-    else if (link.includes('#upi-qrs')) window.switchTab?.(isVendorView ? 'myshop' : 'qrapproval');
-    else if (link.includes('#upi-payments')) window.switchTab?.('payments');
     else if (link.includes('#orders') || notif.order_id) window.switchTab?.('orders');
     loadAll();
   }

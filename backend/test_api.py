@@ -268,7 +268,8 @@ app_module.TWILIO_SID = prev_twilio_sid
 app_module.FAST2SMS_API_KEY = prev_fast2sms
 print("✓ Phone OTP Generation, Multi-Channel Delivery & Security Binding: Passed")
 
-# 14. Order Confirmation Email Receipt on Checkout
+# 14. Order Acknowledgement & Status Milestone Emails on Checkout (COD Only)
+app.config["TESTING"] = True
 sent_receipts = []
 orig_smtp_send = app_module._send_smtp_email
 def _mock_smtp_send(to_email, subject, body_text):
@@ -281,188 +282,81 @@ try:
         "customer_name": "Test Buyer",
         "customer_email": "buyer@example.com",
         "customer_phone": "+91 98200 44556",
-        "delivery_address": "101 Test Street, Bandra",
-        "delivery_area": "Bandra West",
-        "delivery_city": "Mumbai",
+        "delivery_address": "101 Swaraj Maidan Road, Moodbidri",
+        "delivery_area": "Moodbidri Town",
+        "delivery_city": "Moodbidri, Mangaluru",
         "items": [{"id": order_item["id"], "quantity": 1}]
     }
     res_receipt = client.post("/api/orders", headers=headers, json=receipt_payload)
     assert res_receipt.status_code == 201, f"Order receipt test failed: {res_receipt.data}"
     rec_data = res_receipt.get_json()
-    assert rec_data["confirmation_email_sent"] is False
-    assert len(sent_receipts) == 0
-    print(f"✓ Order Placement (No Gmail Email Sent): Verified for {rec_data['order_id']}")
+    assert rec_data["confirmation_email_sent"] is True, "Customer must receive an order confirmation email"
+    assert len(sent_receipts) >= 1
+    cust_mail = next(m for m in sent_receipts if m[0] == "buyer@example.com")
+    assert rec_data["order_id"] in cust_mail[1] and order_item["name"] in cust_mail[2]
+    assert "Cash on Delivery (COD)" in cust_mail[2]
+
+    # Updating order status should also dispatch status acknowledgement email
+    count_before = len(sent_receipts)
+    res_conf_mail = client.put(f"/api/orders/{rec_data['order_id']}/status", headers=headers, json={"status": "Confirmed"})
+    assert res_conf_mail.status_code == 200
+    assert len(sent_receipts) > count_before and "Confirmed" in sent_receipts[-1][1]
+    print(f"✓ Order Email Acknowledgement & Status Milestone Emails: Verified for {rec_data['order_id']}")
+
+    # 15. COD-Only Enforcement, Customer Order Cancellation (+ Stock Restore) & Analytics
+    vendor_login = client.post("/api/auth/login-vendor", json={"vendor_id": order_item["vendor_id"]})
+    assert vendor_login.status_code == 200, f"Vendor login failed: {vendor_login.data}"
+    vendor_token = vendor_login.get_json()["token"]
+    vendor_headers = {"Authorization": f"Bearer {vendor_token}"}
+
+    stock_before_upi = client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"]
+    res_upi_blocked = client.post("/api/orders", headers=headers, json={
+        **receipt_payload,
+        "payment_method": "Online Payment (UPI)"
+    })
+    assert res_upi_blocked.status_code == 400, f"Online payment must be rejected (COD only), got {res_upi_blocked.status_code}"
+    assert client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"] == stock_before_upi
+
+    # Customer places a COD order and cancels it -> stock restores + cancellation email sent
+    res_cancel_ord = client.post("/api/orders", headers=headers, json={
+        **receipt_payload,
+        "customer_email": "cancel.buyer@example.com",
+        "items": [{"id": order_item["id"], "quantity": 2}]
+    })
+    assert res_cancel_ord.status_code == 201
+    cancel_oid = res_cancel_ord.get_json()["order_id"]
+    stock_after_place = client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"]
+    assert stock_after_place == stock_before_upi - 2
+
+    res_cancel = client.post(f"/api/orders/{cancel_oid}/cancel", headers=headers, json={"reason": "Ordered wrong quantity"})
+    assert res_cancel.status_code == 200 and res_cancel.get_json()["order_status"] == "Cancelled"
+    stock_after_cancel = client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"]
+    assert stock_after_cancel == stock_before_upi, "Cancellation must restore reserved stock"
+    assert any(m[0] == "cancel.buyer@example.com" and "Cancelled" in m[1] for m in sent_receipts)
+
+    # Delivery Partner claims and delivers a Confirmed COD order
+    rider_login = client.post("/api/delivery-partner/login", json={"rider_id": "rider-arjun-1"})
+    assert rider_login.status_code == 200, f"Rider login failed: {rider_login.data}"
+    rider_headers = {"Authorization": f"Bearer {rider_login.get_json()['token']}"}
+    avail = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
+    assert any(o["id"] == rec_data["order_id"] for o in avail)
+    assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": rec_data["order_id"]}).status_code == 200
+    assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": rec_data["order_id"], "status": "Out for Delivery"}).status_code == 200
+    assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": rec_data["order_id"], "status": "Delivered"}).status_code == 200
+
+    # Admin & Vendor Analytics endpoint returns clean revenue & counts
+    res_adm_analytics = client.get("/api/orders/analytics", headers=headers)
+    assert res_adm_analytics.status_code == 200
+    adm_an = res_adm_analytics.get_json()
+    assert adm_an["delivered_orders"] >= 1 and adm_an["cancelled_orders"] >= 1 and adm_an["total_delivered_revenue"] > 0
+    res_ven_analytics = client.get("/api/orders/analytics", headers=vendor_headers)
+    assert res_ven_analytics.status_code == 200
+    print(f"✓ COD-Only Policy, Customer Cancellation (+ Stock Restore) & Analytics: Passed ({cancel_oid})")
 finally:
     app_module._send_smtp_email = orig_smtp_send
+    app.config["TESTING"] = False
 
-# 15. Complete Online Payment (UPI) Workflow, Approvals & Security
-import io
-PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
-
-vendor_login = client.post("/api/auth/login-vendor", json={"vendor_id": order_item["vendor_id"]})
-assert vendor_login.status_code == 200, f"Vendor login failed: {vendor_login.data}"
-vendor_token = vendor_login.get_json()["token"]
-vendor_headers = {"Authorization": f"Bearer {vendor_token}"}
-
-# Reject invalid QR format
-res_bad_qr = client.post(
-    "/api/vendor/upi-qr",
-    headers=vendor_headers,
-    data={"upi_id": "shop@okicici", "qr_image": (io.BytesIO(b"not-a-png"), "qr.txt")},
-    content_type="multipart/form-data"
-)
-assert res_bad_qr.status_code == 400
-
-# Upload valid QR PNG
-res_qr_up = client.post(
-    "/api/vendor/upi-qr",
-    headers=vendor_headers,
-    data={"upi_id": "shop@okicici", "qr_image": (io.BytesIO(PNG_BYTES), "shop-qr.png")},
-    content_type="multipart/form-data"
-)
-assert res_qr_up.status_code == 200, f"QR upload failed: {res_qr_up.data}"
-qr_url = res_qr_up.get_json()["vendor"]["upi_qr_url"]
-
-# Unapproved QR is hidden from public/checkout
-assert client.get(qr_url).status_code == 403
-prev_unapproved = client.post("/api/checkout/upi-preview", json={"items": [{"id": order_item["id"], "quantity": 1}]})
-assert prev_unapproved.get_json()["eligible"] is False
-
-# Vendor cannot self-approve QR
-assert client.post(f"/api/admin/upi-qrs/{order_item['vendor_id']}/approve", headers=vendor_headers).status_code == 403
-
-# Admin approves QR
-res_qr_app = client.post(f"/api/admin/upi-qrs/{order_item['vendor_id']}/approve", headers=headers)
-assert res_qr_app.status_code == 200
-assert client.get(qr_url).status_code == 200
-prev_approved = client.post("/api/checkout/upi-preview", json={"items": [{"id": order_item["id"], "quantity": 1}]})
-assert prev_approved.get_json()["eligible"] is True
-
-# Place UPI order
-upi_order_payload = {
-    "customer_name": "Ananya Pai",
-    "customer_email": "ananya@example.com",
-    "customer_phone": "+91 98450 11223",
-    "delivery_address": "Vidyagiri Main Rd, Moodbidri",
-    "delivery_area": "Vidyagiri",
-    "delivery_city": "Moodbidri, Mangaluru",
-    "payment_method": "Online Payment (UPI)",
-    "items": [{"id": order_item["id"], "quantity": 1}]
-}
-
-# Unapproved second vendor UPI order must fail without decrementing stock
-second_vendor_prod = next(p for p in products if p["vendor_id"] != order_item["vendor_id"])
-stock_before_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
-res_unapproved_ord = client.post("/api/orders", headers=headers, json={
-    **upi_order_payload,
-    "items": [{"id": second_vendor_prod["id"], "quantity": 1}]
-})
-assert res_unapproved_ord.status_code == 400
-stock_after_fail = client.get(f"/api/products/{second_vendor_prod['id']}").get_json()["stock_quantity"]
-assert stock_after_fail == stock_before_fail, "Failed UPI order must not decrement product stock"
-
-res_upi_ord = client.post("/api/orders", headers=headers, json=upi_order_payload)
-assert res_upi_ord.status_code == 201, f"UPI order creation failed: {res_upi_ord.data}"
-upi_ord = res_upi_ord.get_json()
-assert upi_ord["payment_status"] == "Awaiting Payment" and upi_ord["is_static_qr"] is True
-assert "upi://pay?" in upi_ord["upi_uri"]
-upi_order_id = upi_ord["order_id"]
-
-# Order cannot be confirmed before Admin verifies payment, nor updated by another vendor
-assert client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Confirmed"}).status_code == 400
-other_vendor_login = client.post("/api/auth/login-vendor", json={"vendor_id": second_vendor_prod["vendor_id"]})
-assert other_vendor_login.status_code == 200
-other_vendor_headers = {"Authorization": f"Bearer {other_vendor_login.get_json()['token']}"}
-assert client.put(f"/api/orders/{upi_order_id}/status", headers=other_vendor_headers, json={"status": "Cancelled"}).status_code == 403
-
-# Delivery Partner cannot see or accept unverified UPI order
-rider_login = client.post("/api/delivery-partner/login", json={"rider_id": "rider-arjun-1"})
-assert rider_login.status_code == 200, f"Rider login failed: {rider_login.data}"
-rider_headers = {"Authorization": f"Bearer {rider_login.get_json()['token']}"}
-avail_before = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
-assert not any(o["id"] == upi_order_id for o in avail_before), "Unverified UPI order must not appear in rider pool"
-assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": upi_order_id}).status_code == 400
-
-# Customer submits payment proof
-res_pay = client.post(
-    "/api/payments/submit",
-    headers=headers,
-    data={"order_id": upi_order_id, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "pay.png")},
-    content_type="multipart/form-data"
-)
-assert res_pay.status_code == 201, f"Payment proof submit failed: {res_pay.data}"
-pay_id = res_pay.get_json()["payment_id"]
-screenshot_url = res_pay.get_json()["screenshot_url"]
-
-# Pending Verification order is still hidden from rider pool and blocked from vendor processing
-avail_pending = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
-assert not any(o["id"] == upi_order_id for o in avail_pending), "Pending Verification UPI order must not appear in rider pool"
-
-# Screenshot protected from unauthenticated & unrelated vendor access; visible to order's vendor and Admin
-assert client.get(screenshot_url).status_code == 401
-assert client.get(screenshot_url, headers=other_vendor_headers).status_code == 403
-assert client.get(screenshot_url, headers=vendor_headers).status_code == 200
-assert client.get(screenshot_url, headers=headers).status_code == 200
-
-# Admin payment route remains Admin-only; unrelated vendor cannot accept another shop's payment; order's vendor CAN accept via /api/vendor/payments
-assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=vendor_headers).status_code == 403
-assert client.post(f"/api/vendor/payments/{pay_id}/confirm", headers=other_vendor_headers).status_code == 403
-vendor_pays_list = client.get("/api/vendor/payments", headers=vendor_headers).get_json()
-assert any(p["id"] == pay_id for p in vendor_pays_list)
-res_confirm = client.post(f"/api/vendor/payments/{pay_id}/confirm", headers=vendor_headers)
-assert res_confirm.status_code == 200 and res_confirm.get_json()["payment_status"] == "PAID"
-
-# Duplicate confirmation blocked
-assert client.post(f"/api/admin/payments/{pay_id}/confirm", headers=headers).status_code == 409
-
-# Vendor can now move paid order to Packed without overwriting UPI payment_status
-res_pack = client.put(f"/api/orders/{upi_order_id}/status", headers=vendor_headers, json={"status": "Packed"})
-assert res_pack.status_code == 200 and res_pack.get_json()["payment_status"] == "Paid"
-
-# Delivery Partner can now see, accept, and deliver the verified UPI order without overwriting payment_status to COD
-avail_after = client.get("/api/delivery-partner/orders", headers=rider_headers).get_json()["available_orders"]
-assert any(o["id"] == upi_order_id for o in avail_after), "Verified UPI order should appear in rider pool"
-assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": upi_order_id}).status_code == 200
-assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": upi_order_id, "status": "Out for Delivery"}).status_code == 200
-assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": upi_order_id, "status": "Delivered"}).status_code == 200
-with app.app_context():
-    delivered_upi = get_db().execute("SELECT order_status, payment_status, payment_verified FROM orders WHERE id = ?", (upi_order_id,)).fetchone()
-    assert delivered_upi["order_status"] == "Delivered" and delivered_upi["payment_status"] == "Paid" and delivered_upi["payment_verified"] == 1
-
-# Rejection & resubmission + duplicate UTR prevention
-res_upi_ord2 = client.post("/api/orders", headers=headers, json=upi_order_payload)
-upi_order_id2 = res_upi_ord2.get_json()["order_id"]
-assert client.post(
-    "/api/payments/submit",
-    headers=headers,
-    data={"order_id": upi_order_id2, "transaction_id": "UTR9988776655", "screenshot": (io.BytesIO(PNG_BYTES), "dup.png")},
-    content_type="multipart/form-data"
-).status_code == 409
-
-res_pay2 = client.post(
-    "/api/payments/submit",
-    headers=headers,
-    data={"order_id": upi_order_id2, "transaction_id": "UTR1122334455", "screenshot": (io.BytesIO(PNG_BYTES), "pay2.png")},
-    content_type="multipart/form-data"
-)
-assert res_pay2.status_code == 201
-pay_id2 = res_pay2.get_json()["payment_id"]
-assert client.post(f"/api/admin/payments/{pay_id2}/reject", headers=headers, json={"rejection_reason": "Amount mismatch"}).status_code == 200
-
-# Resubmit after rejection works, and Admin can also confirm payment
-res_resub = client.post(
-    "/api/payments/submit",
-    headers=headers,
-    data={"order_id": upi_order_id2, "transaction_id": "UTR1122334466", "screenshot": (io.BytesIO(PNG_BYTES), "pay3.png")},
-    content_type="multipart/form-data"
-)
-assert res_resub.status_code == 201
-pay_id3 = res_resub.get_json()["payment_id"]
-res_admin_confirm = client.post(f"/api/admin/payments/{pay_id3}/confirm", headers=headers)
-assert res_admin_confirm.status_code == 200 and res_admin_confirm.get_json()["payment_status"] == "PAID"
-print(f"✓ Online UPI QR Approval, Proof Submission, Admin Verification & Security: Passed ({upi_order_id}, {upi_order_id2})")
-
-# 16. WhatsApp Order Notification Integration (whatsapp-web.js service bridge)
+# 16. WhatsApp COD Order Notification Integration (whatsapp-web.js service bridge)
 app.config["TESTING"] = True
 app.config["WHATSAPP_TEST_SYNC"] = True
 wa_sent_messages = []
@@ -485,7 +379,6 @@ try:
         )
         get_db().commit()
 
-    # COD order should resolve registered phone from users table (+919900112233) and send branded MAXMARKET WhatsApp message
     res_wa_cod = client.post("/api/orders", headers=headers, json={
         "customer_name": "Rohan Shetty",
         "customer_email": "wacust@example.com",
@@ -504,63 +397,26 @@ try:
     for expected_token in ("MAXMARKET", "Rohan Shetty", wa_cod_id, order_item["name"], "Cash on Delivery (COD)", "Confirmed"):
         assert expected_token in placed_msg["message"], f"Missing '{expected_token}' in WhatsApp message"
 
-    # Order lifecycle status updates: Confirmed -> Packed -> Out for Delivery -> Delivered, plus Cancelled
     for st, expected_phrase in [
         ("Confirmed", "Order Confirmed"),
         ("Packed", "Being Prepared"),
         ("Out for Delivery", "Out for Delivery"),
         ("Delivered", "Completed & Delivered"),
+        ("Cancelled", "Order Cancelled"),
     ]:
         res_st = client.put(f"/api/orders/{wa_cod_id}/status", headers=headers, json={"status": st})
         assert res_st.status_code == 200
         assert expected_phrase in wa_sent_messages[-1]["message"]
 
-    # UPI order placement + payment confirmation + cancellation notifications
-    res_wa_upi = client.post("/api/orders", headers=headers, json={
-        "customer_name": "Rohan Shetty",
-        "customer_email": "wacust@example.com",
-        "customer_phone": "+919900112233",
-        "delivery_address": "Main Road, Moodbidri",
-        "delivery_city": "Moodbidri",
-        "payment_method": "Online Payment (UPI)",
-        "items": [{"id": order_item["id"], "quantity": 1}]
-    })
-    assert res_wa_upi.status_code == 201
-    wa_upi_id = res_wa_upi.get_json()["order_id"]
-    assert "Online Payment (UPI)" in wa_sent_messages[-1]["message"]
-
-    res_wa_pay = client.post(
-        "/api/payments/submit",
-        headers=headers,
-        data={"order_id": wa_upi_id, "transaction_id": "UTRWA88776655", "screenshot": (io.BytesIO(PNG_BYTES), "wa.png")},
-        content_type="multipart/form-data"
-    )
-    assert res_wa_pay.status_code == 201
-    wa_pay_id = res_wa_pay.get_json()["payment_id"]
-    assert client.post(f"/api/vendor/payments/{wa_pay_id}/confirm", headers=vendor_headers).status_code == 200
-    assert "UTRWA88776655" in wa_sent_messages[-1]["message"]
-
-    assert client.put(f"/api/orders/{wa_upi_id}/status", headers=headers, json={"status": "Cancelled"}).status_code == 200
-    assert "Order Cancelled" in wa_sent_messages[-1]["message"]
-
-    # WhatsApp status endpoint degrades gracefully when service is offline
     res_wa_status = client.get("/api/whatsapp/status")
     assert res_wa_status.status_code == 200
-    print(f"✓ WhatsApp Order Confirmation & Status Updates ({len(wa_sent_messages)} notifications verified): Passed")
+    print(f"✓ WhatsApp COD Order Confirmation & Status Updates ({len(wa_sent_messages)} notifications verified): Passed")
 finally:
     app_module._post_whatsapp_service_message = orig_wa_post
     app.config["WHATSAPP_TEST_SYNC"] = False
     app.config["TESTING"] = False
 
-# 17. Persistent In-App Notifications & Pre-Seeded Approved UPI QR PNGs
-res_seed_qr = client.get("/api/vendors/ven-city-bakes/qr-image/seed-qr-city-bakes.png")
-assert res_seed_qr.status_code == 200 and res_seed_qr.data.startswith(b"\x89PNG\r\n\x1a\n"), "Pre-seeded flagship UPI QR PNG should serve cleanly"
-assert client.get("/api/vendors/ven-malabar-spice/qr-image/seed-qr-malabar-spice.png").status_code == 403, "Pending seeded QR must stay protected"
-
-res_adm_qrs = client.get("/api/admin/upi-qrs", headers=headers)
-assert res_adm_qrs.status_code == 200 and len(res_adm_qrs.get_json()) >= 5
-
-# Notifications endpoint scoping & unread lifecycle
+# 17. Persistent In-App Notifications Across All Roles
 assert client.get("/api/notifications").status_code == 401
 assert client.get("/api/notifications?portal=admin", headers=vendor_headers).status_code == 403
 
@@ -579,15 +435,11 @@ assert res_rid_notif.status_code == 200 and len(res_rid_notif.get_json()["notifi
 res_cust_notif = client.get("/api/notifications?portal=customer", headers=headers)
 assert res_cust_notif.status_code == 200 and len(res_cust_notif.get_json()["notifications"]) > 0
 
-# Vendor cannot mark Admin-only notification as read
 assert client.post(f"/api/notifications/{first_adm_nid}/read?portal=vendor", headers=vendor_headers).status_code == 403
-
-# Admin marks one read then marks all read
-res_read_one = client.post(f"/api/notifications/{first_adm_nid}/read?portal=admin", headers=headers)
-assert res_read_one.status_code == 200
+assert client.post(f"/api/notifications/{first_adm_nid}/read?portal=admin", headers=headers).status_code == 200
 res_read_all = client.post("/api/notifications/read-all?portal=admin", headers=headers)
 assert res_read_all.status_code == 200 and res_read_all.get_json()["unread_count"] == 0
-print("✓ Persistent In-App Notifications & Pre-Seeded Flagship UPI QRs: All roles, isolation & PNG assets verified!")
+print("✓ Persistent In-App Notifications: All roles & scoping isolation verified!")
 
 # 18. Authenticated Customer -> Shop Request -> Admin Approval -> Vendor Portal Unlock
 orig_fb_verify = app_module.verify_firebase_id_token

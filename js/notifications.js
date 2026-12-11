@@ -173,7 +173,7 @@
         readAllBtn.style.display = 'none';
         listEl.innerHTML = `
           <div class="mm-notif-empty">
-            Sign in to see live alerts for orders, UPI verifications, shop approvals, and delivery updates.
+            Sign in to see live alerts for orders, email confirmations, shop approvals, and delivery updates.
             ${onSignInHint ? '<div style="margin-top:10px;"><button type="button" class="mm-notif-link-btn mm-notif-signin" style="background:#1769e0;color:#fff;padding:6px 12px;">Sign In / Open Account →</button></div>' : ''}
           </div>
         `;

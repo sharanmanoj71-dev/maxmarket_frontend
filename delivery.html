@@ -564,7 +564,6 @@
         const items = j.items || [];
         const itemsHtml = items.map(i => `${Number(i.quantity || 1)}x ${escapeHtml(i.name)} (${escapeHtml(i.vendor_name || 'Local Shop')})`).join(' · ');
         const couponInfo = j.coupon_code ? `<span style="background:#dcfce7;color:#15803d;font-size:10px;padding:2px 7px;border-radius:10px;font-weight:700;margin-left:6px;">Coupon: ${escapeHtml(j.coupon_code)}</span>` : '';
-        const isUpi = j.payment_method === 'Online Payment (UPI)';
         const stLower = (j.order_status || 'Pending').toLowerCase();
         const isConfirmedReady = ['confirmed', 'packed', 'ready for pickup'].includes(stLower);
         const statusLabel = isConfirmedReady ? `✅ ${j.order_status.toUpperCase()} · READY TO TAKE` : `🆕 ${(j.order_status || 'PENDING').toUpperCase()}`;
@@ -579,7 +578,7 @@
                 ${couponInfo}
                 <span style="font-size:12px;color:#64748b;margin-left:8px;">Placed ${escapeHtml(j.created_at || 'Recently')}</span>
               </div>
-              <div class="job-price">${money(j.total_amount)} <small style="font-size:11px;font-weight:600;color:${isUpi ? '#0284c7' : '#64748b'};">${isUpi ? '(Paid Online)' : '(Collect Cash)'}</small></div>
+              <div class="job-price">${money(j.total_amount)} <small style="font-size:11px;font-weight:600;color:#64748b;">(Collect Cash)</small></div>
             </div>
 
             <div class="job-details-grid">
@@ -593,9 +592,7 @@
               </div>
               <div>
                 <b>Payment Method</b>
-                ${isUpi
-                  ? '<div style="font-weight:700;color:#0284c7;">📲 Online Payment (UPI) — PAID</div>'
-                  : '<div style="font-weight:700;color:#16a34a;">💵 Cash on Delivery (COD)</div>'}
+                <div style="font-weight:700;color:#16a34a;">💵 Cash on Delivery (COD)</div>
               </div>
             </div>
 
@@ -627,7 +624,6 @@
 
       container.innerHTML = active.map(o => {
         const isTransit = o.order_status === 'Out for Delivery';
-        const isUpi = o.payment_method === 'Online Payment (UPI)';
         const badgeClass = isTransit ? 'badge-transit' : 'badge-assigned';
         const items = o.items || [];
         const itemsHtml = items.map(i => `${Number(i.quantity || 1)}x ${escapeHtml(i.name)} (${escapeHtml(i.vendor_name || 'Local Shop')})`).join(' · ');
@@ -644,7 +640,7 @@
                 <b style="font-size:15px;color:#0b3d91;margin-left:8px;">${escapeHtml(o.id)}</b>
                 ${o.accepted_at ? `<span style="font-size:12px;color:#64748b;margin-left:8px;">Claimed at ${escapeHtml(o.accepted_at)}</span>` : ''}
               </div>
-              <div class="job-price">${money(o.total_amount)} <span style="font-size:11px;color:${isUpi ? '#0284c7' : '#16a34a'};font-weight:700;">${isUpi ? '(Paid Online via UPI)' : '(Cash to Collect)'}</span></div>
+              <div class="job-price">${money(o.total_amount)} <span style="font-size:11px;color:#16a34a;font-weight:700;">(Cash to Collect)</span></div>
             </div>
 
             <div class="job-details-grid">
@@ -667,10 +663,8 @@
                 </div>
               </div>
               <div>
-                <b>${isUpi ? 'Payment Status' : 'Cash Payment Status'}</b>
-                ${isUpi
-                  ? '<div style="font-weight:700;color:#0284c7;">✅ Paid Online via UPI (No cash to collect)</div>'
-                  : '<div style="font-weight:700;color:#c2410c;">⚠️ Handover Items & Collect Exact Cash</div>'}
+                <b>Cash Payment Status</b>
+                <div style="font-weight:700;color:#c2410c;">⚠️ Handover Items & Collect Exact Cash</div>
               </div>
             </div>
 
@@ -687,15 +681,9 @@
                 </div>
               `}
 
-              ${isUpi ? `
-                <button type="button" class="primary" style="background:#0284c7;padding:12px;font-size:13px;font-weight:700;margin:0;" onclick="confirmOnlineDelivery('${escapeHtml(o.id)}')">
-                  ✅ Mark Delivered (Paid Online)
-                </button>
-              ` : `
-                <button type="button" class="primary" style="background:#16a34a;padding:12px;font-size:13px;font-weight:700;margin:0;" onclick="confirmCashAndDeliver('${escapeHtml(o.id)}', ${Number(o.total_amount || 0)})">
-                  💵 Cash Collected & Mark Delivered
-                </button>
-              `}
+              <button type="button" class="primary" style="background:#16a34a;padding:12px;font-size:13px;font-weight:700;margin:0;" onclick="confirmCashAndDeliver('${escapeHtml(o.id)}', ${Number(o.total_amount || 0)})">
+                💵 Cash Collected & Mark Delivered
+              </button>
             </div>
           </div>
         `;
@@ -715,7 +703,7 @@
           <td>${escapeHtml(c.customer_name)}</td>
           <td>${escapeHtml(c.delivery_address)}, ${escapeHtml(c.delivery_city)}</td>
           <td style="color:#16a34a;font-weight:800;">${money(c.total_amount)}</td>
-          <td><span class="badge badge-delivered">${c.payment_method === 'Online Payment (UPI)' ? 'DELIVERED (PAID ONLINE)' : 'DELIVERED & COLLECTED'}</span></td>
+          <td><span class="badge badge-delivered">DELIVERED & COLLECTED</span></td>
         </tr>
       `).join('');
     }
@@ -770,14 +758,6 @@
       }
       await updateJobStatus(orderId, 'Delivered');
       toast(`✅ Order ${orderId} delivered! ${money(amount)} cash collected.`);
-    };
-
-    window.confirmOnlineDelivery = async function(orderId) {
-      if (!confirm(`Confirm delivery handover for prepaid UPI Order ${orderId}?`)) {
-        return;
-      }
-      await updateJobStatus(orderId, 'Delivered');
-      toast(`✅ Prepaid UPI Order ${orderId} marked as delivered.`);
     };
 
     function switchAuthPanel(mode) {
