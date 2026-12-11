@@ -1,10 +1,17 @@
 Local_Business_Digital_Marketplace_Presentation.pptx
 whatsapp-service/
 whatsapp-service/node_modules/
+whatsapp-service/.wwebjs_auth/
+whatsapp-service/.wwebjs_cache/
 firebase-functions/
 __pycache__/
 *.pyc
 .venv/
 .git/
+.env
+.env.*
 backend/.env
 .env.local
+backend/uploads/qrs/
+backend/uploads/screenshots/
+run_whatsapp_service.bat
