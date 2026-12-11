@@ -17,8 +17,6 @@
   <div class="search">
     <span>⌕</span>
     <input id="searchInput" placeholder="Search products, shops and more…">
-    <button type="button" class="search-ai-btn voice-search-btn" id="voiceSearchBtn" title="Voice Search (Speak to find items)">🎙️</button>
-    <button type="button" class="search-ai-btn image-search-btn" id="imageSearchBtn" title="Visual Image Search (Upload or snap photo)">📷</button>
     <button id="searchBtn">Search</button>
   </div>
   <nav class="top-actions">
@@ -149,8 +147,6 @@
     <label class="catalog-search">
       <span aria-hidden="true">⌕</span>
       <input id="catalogSearchInput" type="search" placeholder="Filter by product name, vendor, or subcategory…">
-      <button type="button" class="search-ai-btn voice-search-btn" id="catalogVoiceSearchBtn" title="Voice Search (Speak)">🎙️</button>
-      <button type="button" class="search-ai-btn image-search-btn" id="catalogImageSearchBtn" title="Visual Image Search (Upload)">📷</button>
       <button id="catalogSearchBtn" type="button">Search</button>
     </label>
     <div class="toolbar-select">
@@ -607,71 +603,6 @@
   <button class="primary full" id="howDone">Let's explore →</button>
 </dialog>
 
-<!-- AI Visual Image Search Dialog -->
-<dialog id="imageSearchDialog" class="modal" style="max-width:520px;">
-  <form method="dialog"><button class="close" aria-label="Close">×</button></form>
-  <span class="eyebrow dark">AI VISUAL SEARCH</span>
-  <h2>Search by Image or Photo</h2>
-  <p>Upload a product picture, snap a photo, or choose a sample to find matching neighbourhood products.</p>
-  
-  <div class="image-dropzone" id="imageDropzone">
-    <div style="font-size:36px;margin-bottom:8px;">📷</div>
-    <b style="font-size:13px;display:block;margin-bottom:4px;">Drag & drop image here or click to browse</b>
-    <span style="font-size:11px;color:var(--muted);">Supports PNG, JPG, WEBP (camera photo supported)</span>
-    <input type="file" id="imageFileInput" accept="image/*" capture="environment" style="display:none;">
-  </div>
-
-  <div style="margin:10px 0;">
-    <span style="font-size:11px;font-weight:700;color:var(--muted);display:block;margin-bottom:6px;">Try with sample product photos:</span>
-    <div class="image-sample-chips">
-      <button type="button" class="image-sample-chip" data-sample-query="mango" data-sample-img="https://images.unsplash.com/photo-1553279768-865429fa0078?auto=format&fit=crop&w=400&q=80">🥭 Alphonso Mangoes</button>
-      <button type="button" class="image-sample-chip" data-sample-query="sourdough bread" data-sample-img="https://images.unsplash.com/photo-1589367920969-ab8e050bbb04?auto=format&fit=crop&w=400&q=80">🥖 Sourdough Bread</button>
-      <button type="button" class="image-sample-chip" data-sample-query="earbuds" data-sample-img="https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=400&q=80">🎧 Wireless Earbuds</button>
-      <button type="button" class="image-sample-chip" data-sample-query="paneer" data-sample-img="https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=400&q=80">🥛 Fresh Paneer</button>
-      <button type="button" class="image-sample-chip" data-sample-query="spinach" data-sample-img="https://images.unsplash.com/photo-1576045057995-568f588f82fb?auto=format&fit=crop&w=400&q=80">🥬 Farm Greens</button>
-    </div>
-  </div>
-
-  <div id="imageSearchStatus" class="hidden" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:12px;margin:10px 0;text-align:center;">
-    <div style="display:flex;align-items:center;justify-content:center;gap:10px;">
-      <img id="imageSearchPreviewThumb" src="" alt="Query" style="width:50px;height:50px;object-fit:cover;border-radius:6px;display:none;">
-      <div style="text-align:left;">
-        <b id="imageSearchStatusTitle" style="font-size:12px;color:#166534;display:block;">Analyzing image with AI…</b>
-        <span id="imageSearchStatusSub" style="font-size:11px;color:#1e4d2b;">Detecting category, colors, and visual tags</span>
-      </div>
-    </div>
-  </div>
-
-  <button type="button" class="primary full hidden" id="applyImageSearchBtn">View Visual Matches in Catalog →</button>
-</dialog>
-
-<!-- Voice Search Dialog -->
-<dialog id="voiceSearchDialog" class="modal" style="text-align:center;max-width:440px;">
-  <form method="dialog"><button class="close" id="closeVoiceSearch" aria-label="Close">×</button></form>
-  <div style="font-size:42px;margin-bottom:4px;">🎙️</div>
-  <span class="eyebrow dark">AI VOICE SEARCH</span>
-  <h2>Listening to you…</h2>
-  <p id="voiceSearchHelpText" style="margin-bottom:6px;">Speak now to search products, categories, or prices.</p>
-
-  <div class="voice-wave-container" id="voiceWaveAnimation">
-    <div class="voice-bar"></div>
-    <div class="voice-bar"></div>
-    <div class="voice-bar"></div>
-    <div class="voice-bar"></div>
-    <div class="voice-bar"></div>
-  </div>
-
-  <div id="voiceTranscriptBox" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;min-height:54px;font-size:14px;font-weight:600;color:#0b3d91;margin:12px 0;">
-    "Say: Fresh mangoes under 700 rupees…"
-  </div>
-
-  <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">
-    Try saying: <i>"Show bakery treats"</i>, <i>"Organic veggies in Moodbidri"</i>, or <i>"Earbuds under 1500"</i>
-  </div>
-
-  <button type="button" class="primary full" id="stopVoiceSearchBtn">Done Speaking →</button>
-</dialog>
-
 <!-- AI Chatbot Floating Launcher -->
 <button class="ai-chat-launcher" id="aiChatLauncher" aria-label="Open MAXMARKET AI Shopping Assistant">
   <div class="ai-chat-launcher-avatar">🤖</div>
@@ -701,8 +632,7 @@
       <div style="margin:6px 0;font-size:11px;line-height:1.6;">
         • 🔍 Find local products & verified shops<br>
         • 💵 Explain <b>Cash on Delivery (COD)</b><br>
-        • 📦 Track your live order status<br>
-        • 📷 Help with visual image & 🎙️ voice search
+        • 📦 Track your live order status
       </div>
       What can I help you find today?
     </div>
@@ -716,7 +646,6 @@
 
   <form class="ai-chat-input-bar" id="aiChatForm">
     <input id="aiChatInput" placeholder="Ask about products, orders, COD…" autocomplete="off">
-    <button type="button" class="search-ai-btn voice-search-btn" id="chatVoiceBtn" title="Voice Input" style="padding:6px 8px;">🎙️</button>
     <button type="submit" class="ai-chat-send-btn" id="aiChatSendBtn" title="Send message">➤</button>
   </form>
 </div>

@@ -92,7 +92,6 @@
       <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
       <button class="tab-btn" id="tabCouponsBtn" onclick="switchTab('coupons')">🎟️ Promo Coupons</button>
       <button class="tab-btn" id="tabGeofenceBtn" onclick="switchTab('geofence')">📍 Delivery Geofence & Range</button>
-      <button class="tab-btn" id="tabAiBtn" onclick="switchTab('ai')">🤖 AI Engine & Settings</button>
     </nav>
 
     <!-- TAB 1: Product Catalog Section -->
@@ -220,52 +219,6 @@
       <div class="card">
         <h2>Active Categories</h2>
         <div id="categoriesList" style="margin-top:12px;"></div>
-      </div>
-    </section>
-
-    <!-- TAB 6: AI Engine & Settings -->
-    <section class="card hidden" id="aiSection">
-      <div class="row section-head">
-        <div>
-          <h2>🤖 AI Engine & Multimodal Settings</h2>
-          <p class="muted">Monitor and configure AI visual search, voice search, recommendation affinity, and shopping chatbot.</p>
-        </div>
-      </div>
-
-      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:14px;margin:16px 0;">
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
-          <b style="font-size:13px;color:#0b3d91;">📷 AI Visual Search</b>
-          <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">Visual feature extraction & catalog image matching.</p>
-          <span id="aiVisionStatusBadge" style="background:#dcfce7;color:#15803d;padding:3px 8px;border-radius:12px;font-size:10px;font-weight:700;">● Active</span>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
-          <b style="font-size:13px;color:#0b3d91;">🎙️ AI Voice Search</b>
-          <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">Web Speech recognition + NLP Intent Parser (understands categories & prices).</p>
-          <span style="background:#dcfce7;color:#15803d;padding:3px 8px;border-radius:12px;font-size:10px;font-weight:700;">● Active</span>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
-          <b style="font-size:13px;color:#0b3d91;">✨ Auto Recommendations & Recently Viewed</b>
-          <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">User browsing affinity scoring based on recently viewed items & categories.</p>
-          <span style="background:#dcfce7;color:#15803d;padding:3px 8px;border-radius:12px;font-size:10px;font-weight:700;">● Active</span>
-        </div>
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
-          <b style="font-size:13px;color:#0b3d91;">💬 AI Chatbot Copilot</b>
-          <p style="font-size:11px;color:#64748b;margin:4px 0 8px;">Hyperlocal shopping assistant with live COD order tracking and recommendations.</p>
-          <span style="background:#dcfce7;color:#15803d;padding:3px 8px;border-radius:12px;font-size:10px;font-weight:700;">● Active</span>
-        </div>
-      </div>
-
-      <div style="background:#f0f7ff;border:1px solid #bfdbfe;border-radius:10px;padding:16px;margin-top:16px;">
-        <h3 style="font-size:13px;color:#1e40af;margin:0 0 6px;">Google Gemini API Configuration (Optional)</h3>
-        <p style="font-size:11px;color:#3b82f6;margin:0 0 10px;line-height:1.5;">
-          The system runs out of the box with our built-in Smart Hyperlocal AI. You can optionally connect a Google Gemini API key to activate Gemini 3.8 Flash multimodal reasoning.
-        </p>
-        <div style="display:flex;gap:10px;max-width:540px;">
-          <input type="password" id="geminiApiKeyInput" placeholder="Enter GEMINI_API_KEY (AIzaSy...)" style="flex:1;">
-          <button type="button" id="saveGeminiKeyBtn" class="primary" style="white-space:nowrap;padding:9px 15px;font-size:12px;">Save Key</button>
-          <button type="button" id="clearGeminiKeyBtn" class="secondary" style="white-space:nowrap;padding:9px 15px;font-size:12px;">Clear</button>
-        </div>
-        <p id="geminiKeyStatusMsg" style="font-size:11px;margin-top:8px;color:#64748b;"></p>
       </div>
     </section>
 

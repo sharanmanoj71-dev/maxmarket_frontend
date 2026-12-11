@@ -1092,35 +1092,45 @@
 .pay-paid { background: #d1fadf; color: #027a48; }
 .pay-rejected { background: #fee4e2; color: #b42318; }
 
-/* --- UI/UX Polish: Single-Row Navbar, Aligned Product Cards, Symmetric Partner Grid & Footer --- */
+/* --- UI/UX Polish: Non-Overlapping Navbar, Aligned Product Cards, Symmetric Partner Grid & Footer --- */
 .topbar {
   height: auto;
-  min-height: 78px;
-  padding: 10px clamp(16px, 3vw, 48px);
+  min-height: 74px;
+  padding: 10px clamp(14px, 2.2vw, 36px);
   display: flex;
   align-items: center;
-  gap: clamp(10px, 1.4vw, 22px);
+  gap: 12px;
   flex-wrap: nowrap;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
 }
 .brand, .pickup, .top-actions, .icon-btn, .profile-btn {
   flex-shrink: 0;
   white-space: nowrap;
 }
 .brand-logo {
-  width: 148px;
-  height: 54px;
+  width: 130px;
+  height: 46px;
 }
 .pickup {
   min-width: auto;
-  gap: 8px;
-  padding: 6px 10px;
+  max-width: 215px;
+  gap: 7px;
+  padding: 6px 9px;
   background: #f8fafc;
   border: 1px solid var(--line);
   border-radius: 10px;
 }
 .pickup label {
   white-space: nowrap;
-  line-height: 1.3;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+}
+.pickup label b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pickup .text-btn {
   padding: 4px 8px;
@@ -1129,38 +1139,44 @@
   color: var(--dark);
 }
 .search {
-  flex: 1 1 220px;
-  min-width: 190px;
-  max-width: 440px;
+  flex: 1 1 200px;
+  min-width: 180px;
+  max-width: 420px;
   padding: 4px 5px 4px 12px;
   gap: 6px;
+  overflow: hidden;
 }
 .search input {
   font-size: 13px;
+  min-width: 80px;
 }
-.search button, .search-ai-btn {
+.search button {
   height: 36px;
+  padding: 0 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 .top-actions {
-  gap: clamp(4px, 0.7vw, 10px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin-left: auto;
+  flex-wrap: nowrap;
 }
 .icon-btn {
-  font-size: 16px;
-  padding: 7px 10px;
+  font-size: 15px;
+  padding: 6px 8px;
   border-radius: 9px;
-  gap: 5px;
+  gap: 4px;
   transition: background 0.15s ease;
 }
 .icon-btn:hover {
   background: #f1f5f9;
 }
 .icon-btn span {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -1168,11 +1184,11 @@
   white-space: nowrap;
 }
 .profile-btn {
-  padding: 5px 10px;
+  padding: 5px 9px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: #f8fafc;
-  gap: 8px;
+  gap: 7px;
 }
 .profile-btn:hover {
   background: #eef2f7;
@@ -1300,10 +1316,11 @@ footer {
   background: #e2e8f0;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1390px) {
   .topbar {
     flex-wrap: wrap;
-    padding: 12px clamp(16px, 4vw, 32px);
+    padding: 10px clamp(14px, 2.5vw, 28px);
+    gap: 10px 14px;
   }
   .search {
     order: 10;
