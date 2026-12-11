@@ -13,10 +13,24 @@ import sqlite3
 import datetime
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote_plus
 from flask import Flask, Response, request, jsonify, send_from_directory, g
 from flask_cors import CORS
 import requests
+
+try:
+    from backend.db_compat import (
+        open_db_connection,
+        is_postgres_enabled,
+        PG_INTEGRITY_ERRORS,
+    )
+except ImportError:
+    from db_compat import (
+        open_db_connection,
+        is_postgres_enabled,
+        PG_INTEGRITY_ERRORS,
+    )
 
 def _load_local_env():
     """Load key=value pairs from .env in project root or backend/ if not already set."""
@@ -55,6 +69,7 @@ SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASS = os.getenv("SMTP_PASS")
 FROM_EMAIL = os.getenv("FROM_EMAIL") or os.getenv("FROM_MAIL") or SMTP_USER or "no-reply@maxmarket.com"
 OTP_CONSOLE_FALLBACK = os.getenv("OTP_CONSOLE_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+SITE_BASE_URL = (os.getenv("SITE_BASE_URL") or "https://maxmarketfrontend.vercel.app").strip().rstrip("/")
 
 WHATSAPP_SENDER_NAME = os.getenv("WHATSAPP_SENDER_NAME", "Max Market")
 WHATSAPP_SENDER_PHONE = os.getenv("WHATSAPP_SENDER_PHONE", "+917892675046")
@@ -149,17 +164,45 @@ def _send_smtp_email(to_email, subject, body_text):
     msg["To"] = to_email
     try:
         if SMTP_PORT == 465:
-            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=6) as server:
                 server.login(SMTP_USER, SMTP_PASS)
                 server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
         else:
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=6) as server:
                 server.starttls()
                 server.login(SMTP_USER, SMTP_PASS)
                 server.sendmail(FROM_EMAIL, [to_email], msg.as_string())
         return True, None
     except Exception as e:
         return False, str(e)
+
+
+def _dispatch_emails_parallel(tasks):
+    """Send multiple (to_email, subject, body) tasks concurrently within the request lifecycle."""
+    deliverable = [
+        (to_addr.strip(), subj, body)
+        for to_addr, subj, body in (tasks or [])
+        if _is_deliverable_email(to_addr)
+    ]
+    if not deliverable:
+        return []
+    if len(deliverable) == 1 or app.config.get("TESTING"):
+        results = []
+        for to_addr, subj, body in deliverable:
+            ok, err = _send_smtp_email(to_addr, subj, body)
+            results.append((to_addr, ok, err))
+        return results
+
+    results = []
+    with ThreadPoolExecutor(max_workers=min(5, len(deliverable))) as pool:
+        futs = [(to_addr, pool.submit(_send_smtp_email, to_addr, subj, body)) for to_addr, subj, body in deliverable]
+        for to_addr, fut in futs:
+            try:
+                ok, err = fut.result(timeout=8)
+                results.append((to_addr, ok, err))
+            except Exception as exc:
+                results.append((to_addr, False, str(exc)))
+    return results
 
 
 def _send_email_otp(to_email, to_phone, code):
@@ -285,30 +328,302 @@ def _send_order_status_email(order_row, new_status, extra_note=None):
     return ok
 
 
-def _send_vendor_order_emails(db, order_id, customer_name, customer_phone, delivery_area, delivery_city, items, total_amount):
-    """Send new order email alert to each shop vendor involved in the order when deliverable."""
+def _send_admin_alert_email(subject, body_text):
+    """Send timely alert email to marketplace Admin when SMTP & Admin email are valid."""
+    if not _is_deliverable_email(ADMIN_EMAIL):
+        return False
+    ok, err = _send_smtp_email(ADMIN_EMAIL, f"{WHATSAPP_SENDER_NAME} — {subject}", body_text)
+    if not ok:
+        print(f"[ADMIN EMAIL] Not sent ({subject}): {err}", flush=True)
+    return ok
+
+
+def _send_vendor_order_emails(
+    db,
+    order_id,
+    customer_name,
+    customer_phone,
+    delivery_area,
+    delivery_city,
+    items,
+    total_amount,
+    delivery_address=None,
+    notes=None,
+):
+    """Send itemized new order email alerts to each involved shop vendor and Admin."""
     vendor_groups = {}
     for item in items:
         vid = item.get("vendor_id")
         if vid:
             vendor_groups.setdefault(vid, []).append(item)
+
+    email_tasks = []
+    shop_names = []
+    addr_line = ", ".join(p for p in [delivery_address, delivery_area, delivery_city] if p) or "Moodbidri"
     for vid, v_items in vendor_groups.items():
         v_row = db.execute("SELECT name, email FROM vendors WHERE id = ?", (vid,)).fetchone()
-        if not v_row or not _is_deliverable_email(v_row["email"]):
+        if not v_row:
             continue
-        lines = "\n".join(f"  • {i.get('name')} × {i.get('quantity', 1)} — ₹{float(i.get('subtotal', 0)):.2f}" for i in v_items)
+        shop_names.append(v_row["name"])
+        if not _is_deliverable_email(v_row["email"]):
+            continue
+        shop_sub = sum(float(i.get("subtotal", float(i.get("price", 0)) * int(i.get("quantity", 1) or 1))) for i in v_items)
+        lines = "\n".join(
+            f"  • {i.get('name')} × {i.get('quantity', 1)} ({i.get('unit', 'piece')}) — ₹{float(i.get('subtotal', 0)):.2f}"
+            for i in v_items
+        )
+        note_block = f"Customer Note: {notes}\n" if notes else ""
         body = (
             f"Hi {v_row['name']},\n\n"
             f"You have received a new Cash on Delivery (COD) order on {WHATSAPP_SENDER_NAME}!\n\n"
             f"Order ID: {order_id}\n"
             f"Customer: {customer_name} ({customer_phone})\n"
-            f"Drop Location: {delivery_area or delivery_city or 'Moodbidri'}\n\n"
+            f"Delivery Address: {addr_line}\n"
+            f"{note_block}\n"
             f"Your Shop Items:\n{lines}\n\n"
-            f"Order Total: ₹{float(total_amount):.2f} (COD)\n\n"
-            f"Open your Vendor Portal (https://maxmarketfrontend.vercel.app/admin.html) to confirm and pack the order.\n\n"
+            f"Your Shop Subtotal: ₹{shop_sub:.2f} (Order Total: ₹{float(total_amount):.2f} COD)\n\n"
+            f"Open your Vendor Portal ({SITE_BASE_URL}/admin.html) to confirm and pack the order promptly so Moodbidri riders can pick it up.\n\n"
             f"— {WHATSAPP_SENDER_NAME}"
         )
-        _send_smtp_email(v_row["email"], f"{WHATSAPP_SENDER_NAME} — New Order Received ({order_id})", body)
+        email_tasks.append((v_row["email"], f"{WHATSAPP_SENDER_NAME} — New COD Order Received ({order_id})", body))
+
+    if _is_deliverable_email(ADMIN_EMAIL):
+        shops_str = ", ".join(shop_names) if shop_names else "Marketplace Shops"
+        all_lines = "\n".join(
+            f"  • {i.get('name')} ({i.get('vendor_name') or 'Shop'}) × {i.get('quantity', 1)} — ₹{float(i.get('subtotal', 0)):.2f}"
+            for i in items
+        )
+        admin_body = (
+            f"New Cash on Delivery (COD) order placed on {WHATSAPP_SENDER_NAME}.\n\n"
+            f"Order ID: {order_id}\n"
+            f"Customer: {customer_name} ({customer_phone})\n"
+            f"Shops: {shops_str}\n"
+            f"Delivery Address: {addr_line}\n"
+            f"COD Total: ₹{float(total_amount):.2f}\n\n"
+            f"Items:\n{all_lines}\n\n"
+            f"Manage Order: {SITE_BASE_URL}/admin.html#orders"
+        )
+        email_tasks.append((ADMIN_EMAIL, f"{WHATSAPP_SENDER_NAME} — New COD Order Alert ({order_id})", admin_body))
+
+    if email_tasks:
+        _dispatch_emails_parallel(email_tasks)
+
+
+def _send_vendor_order_status_emails(db, order_row, new_status, detail_line, also_notify_admin=False):
+    """Email involved shop vendors (and optionally Admin) about order status, assignment, or cancellation updates."""
+    if not order_row:
+        return
+    vendors = _get_order_vendor_rows(
+        db,
+        order_row["items_json"],
+        order_row["vendor_id"] if "vendor_id" in order_row.keys() else None,
+    )
+    oid = order_row["id"]
+    cust_name = order_row["customer_name"] or "Customer"
+    cust_phone = order_row["customer_phone"] or ""
+    total_amt = float(order_row["total_amount"] or 0)
+
+    tasks = []
+    for v in vendors:
+        v_email = v.get("email")
+        if not _is_deliverable_email(v_email):
+            continue
+        body = (
+            f"Hi {v.get('name') or 'Partner'},\n\n"
+            f"Order Update for {oid}: {new_status}\n"
+            f"{detail_line}\n\n"
+            f"Customer: {cust_name} ({cust_phone})\n"
+            f"COD Order Total: ₹{total_amt:.2f}\n\n"
+            f"View details in your Vendor Portal: {SITE_BASE_URL}/admin.html#orders\n\n"
+            f"— {WHATSAPP_SENDER_NAME}"
+        )
+        tasks.append((v_email, f"{WHATSAPP_SENDER_NAME} — Order {oid} Update: {new_status}", body))
+
+    if also_notify_admin and _is_deliverable_email(ADMIN_EMAIL):
+        admin_body = (
+            f"Order Update Alert ({oid})\n"
+            f"Status: {new_status}\n"
+            f"{detail_line}\n"
+            f"Customer: {cust_name} ({cust_phone})\n"
+            f"COD Total: ₹{total_amt:.2f}\n\n"
+            f"Open Admin Portal: {SITE_BASE_URL}/admin.html#orders"
+        )
+        tasks.append((ADMIN_EMAIL, f"{WHATSAPP_SENDER_NAME} — Order {oid}: {new_status}", admin_body))
+
+    if tasks:
+        _dispatch_emails_parallel(tasks)
+
+
+def _send_rider_job_emails(db, order_row, trigger_status):
+    """Email approved Delivery Partners when a COD order is ready to claim in the Rider Portal."""
+    if not order_row:
+        return
+    riders = db.execute("SELECT id, full_name, email FROM users WHERE role = 'delivery_partner'").fetchall()
+    if not riders:
+        return
+    oid = order_row["id"]
+    area = order_row["delivery_area"] or order_row["delivery_city"] or "Moodbidri"
+    addr = order_row["delivery_address"] or ""
+    total_amt = float(order_row["total_amount"] or 0)
+    vendors = _get_order_vendor_rows(
+        db,
+        order_row["items_json"],
+        order_row["vendor_id"] if "vendor_id" in order_row.keys() else None,
+    )
+    pickup_shops = ", ".join(v["name"] for v in vendors if v.get("name")) or "Local MAXMARKET Shop"
+
+    tasks = []
+    for r in riders:
+        r_email = (r["email"] or "").strip()
+        if not _is_deliverable_email(r_email):
+            continue
+        r_name = r["full_name"] or "Delivery Partner"
+        body = (
+            f"Hi {r_name},\n\n"
+            f"A Cash on Delivery (COD) job is ready for pickup!\n\n"
+            f"Order ID: {oid} (Status: {trigger_status})\n"
+            f"Pickup From: {pickup_shops}\n"
+            f"Drop Location: {addr}, {area}\n"
+            f"Customer: {order_row['customer_name']} ({order_row['customer_phone']})\n"
+            f"Cash to Collect: ₹{total_amt:.2f} (COD)\n\n"
+            f"Open Rider Portal ({SITE_BASE_URL}/delivery.html) to accept first and claim this delivery!\n\n"
+            f"— {WHATSAPP_SENDER_NAME}"
+        )
+        tasks.append((r_email, f"{WHATSAPP_SENDER_NAME} — New COD Delivery Available ({oid})", body))
+
+    if tasks:
+        _dispatch_emails_parallel(tasks)
+
+
+def _send_rider_assigned_email(rider_email, rider_name, order_row):
+    """Send job pickup & drop sheet email to the delivery partner who claimed an order."""
+    if not order_row or not _is_deliverable_email(rider_email):
+        return False
+    oid = order_row["id"]
+    area = order_row["delivery_area"] or order_row["delivery_city"] or "Moodbidri"
+    total_amt = float(order_row["total_amount"] or 0)
+    body = (
+        f"Hi {rider_name},\n\n"
+        f"You have claimed delivery job {oid}!\n\n"
+        f"Customer: {order_row['customer_name']} ({order_row['customer_phone']})\n"
+        f"Delivery Address: {order_row['delivery_address']}, {area}\n"
+        f"Cash to Collect on Arrival: ₹{total_amt:.2f} (COD)\n\n"
+        f"Update your delivery progress ('Out for Delivery' / 'Delivered') at:\n"
+        f"{SITE_BASE_URL}/delivery.html\n\n"
+        f"— {WHATSAPP_SENDER_NAME}"
+    )
+    ok, _ = _send_smtp_email(rider_email, f"{WHATSAPP_SENDER_NAME} — Delivery Job Claimed ({oid})", body)
+    return ok
+
+
+def _send_vendor_request_emails(req_data, event="submitted", note=None):
+    """Send email alerts to Admin and Vendor applicant on shop request submission, approval, or rejection."""
+    shop_name = req_data.get("shop_name") or req_data.get("shopName") or "Local Shop"
+    owner_name = req_data.get("owner_name") or req_data.get("ownerName") or "Seller"
+    applicant_email = (req_data.get("email") or "").strip()
+    phone = req_data.get("phone") or ""
+    city = req_data.get("city") or "Moodbidri, Mangaluru"
+    address = req_data.get("address") or ""
+    desc = req_data.get("description") or ""
+    req_id = req_data.get("id") or req_data.get("request_id") or ""
+
+    tasks = []
+    if event == "submitted":
+        if _is_deliverable_email(ADMIN_EMAIL):
+            admin_body = (
+                f"A new shop enablement request has been submitted on {WHATSAPP_SENDER_NAME}.\n\n"
+                f"Request ID: {req_id}\n"
+                f"Shop Name: {shop_name}\n"
+                f"Owner Name: {owner_name}\n"
+                f"Email: {applicant_email}\n"
+                f"Phone: {phone}\n"
+                f"Address: {address}, {city}\n"
+                f"Products / Description:\n  {desc}\n\n"
+                f"Review & Approve in Admin Portal:\n"
+                f"{SITE_BASE_URL}/admin.html#vendor-requests"
+            )
+            tasks.append((ADMIN_EMAIL, f"{WHATSAPP_SENDER_NAME} — New Shop Request: {shop_name}", admin_body))
+        if _is_deliverable_email(applicant_email):
+            ack_body = (
+                f"Hi {owner_name},\n\n"
+                f"We have received your request to enable '{shop_name}' on {WHATSAPP_SENDER_NAME}!\n\n"
+                f"Request ID: {req_id}\n"
+                f"Status: Pending Administrator Review\n\n"
+                f"Our team will review your shop details ({address}, {city}) and send you an email as soon as your Vendor Store is approved.\n\n"
+                f"— {WHATSAPP_SENDER_NAME}"
+            )
+            tasks.append((applicant_email, f"{WHATSAPP_SENDER_NAME} — Shop Request Received ({shop_name})", ack_body))
+    elif event == "approved" and _is_deliverable_email(applicant_email):
+        app_body = (
+            f"Hi {owner_name},\n\n"
+            f"Congratulations! Your shop '{shop_name}' has been APPROVED by the {WHATSAPP_SENDER_NAME} Administrator!\n\n"
+            f"Your Store Portal is now unlocked at:\n"
+            f"{SITE_BASE_URL}/admin.html\n\n"
+            f"Sign in using your registered email ({applicant_email}) to add products, set stock quantities, and manage Cash on Delivery orders.\n\n"
+            f"— {WHATSAPP_SENDER_NAME}"
+        )
+        tasks.append((applicant_email, f"{WHATSAPP_SENDER_NAME} — Shop Approved: {shop_name}!", app_body))
+    elif event == "rejected" and _is_deliverable_email(applicant_email):
+        rej_body = (
+            f"Hi {owner_name},\n\n"
+            f"Your shop enablement request for '{shop_name}' was reviewed and not approved at this time.\n"
+            f"Note from Admin: {note or 'Does not meet current marketplace guidelines.'}\n\n"
+            f"You may update your shop details and re-apply from the {WHATSAPP_SENDER_NAME} storefront.\n\n"
+            f"— {WHATSAPP_SENDER_NAME}"
+        )
+        tasks.append((applicant_email, f"{WHATSAPP_SENDER_NAME} — Shop Request Update ({shop_name})", rej_body))
+
+    if tasks:
+        _dispatch_emails_parallel(tasks)
+
+
+def _send_rider_request_emails(req_data, event="submitted", note=None):
+    """Send email alerts to Admin and Rider applicant on submission or rejection."""
+    full_name = req_data.get("full_name") or "Applicant"
+    applicant_email = (req_data.get("email") or "").strip()
+    phone = req_data.get("phone") or ""
+    v_type = req_data.get("vehicle_type") or ""
+    v_num = req_data.get("vehicle_number") or ""
+    lic = req_data.get("license_number") or ""
+    area = req_data.get("area") or "Moodbidri"
+    city = req_data.get("city") or "Moodbidri, Mangaluru"
+    req_id = req_data.get("id") or ""
+
+    tasks = []
+    if event == "submitted":
+        if _is_deliverable_email(ADMIN_EMAIL):
+            admin_body = (
+                f"A new Delivery Partner access request was submitted on {WHATSAPP_SENDER_NAME}.\n\n"
+                f"Request ID: {req_id}\n"
+                f"Name: {full_name}\n"
+                f"Email (Login ID): {applicant_email}\n"
+                f"Phone: {phone}\n"
+                f"Vehicle: {v_type} ({v_num})\n"
+                f"License No.: {lic}\n"
+                f"Service Area: {area}, {city}\n\n"
+                f"Review & Grant Access in Admin Portal:\n"
+                f"{SITE_BASE_URL}/admin.html#rider-requests"
+            )
+            tasks.append((ADMIN_EMAIL, f"{WHATSAPP_SENDER_NAME} — New Rider Request: {full_name}", admin_body))
+        if _is_deliverable_email(applicant_email):
+            ack_body = (
+                f"Hi {full_name},\n\n"
+                f"We received your Delivery Partner application ({req_id}) for {area}, {city}.\n"
+                f"Once the Administrator verifies your vehicle ({v_num}) and license details, you will receive an approval email to access the Rider Portal.\n\n"
+                f"— {WHATSAPP_SENDER_NAME}"
+            )
+            tasks.append((applicant_email, f"{WHATSAPP_SENDER_NAME} — Rider Application Received", ack_body))
+    elif event == "rejected" and _is_deliverable_email(applicant_email):
+        rej_body = (
+            f"Hi {full_name},\n\n"
+            f"Your Delivery Partner application was reviewed and could not be approved yet.\n"
+            f"Note from Admin: {note or 'Please verify your vehicle/license details and contact support.'}\n\n"
+            f"— {WHATSAPP_SENDER_NAME}"
+        )
+        tasks.append((applicant_email, f"{WHATSAPP_SENDER_NAME} — Rider Application Update", rej_body))
+
+    if tasks:
+        _dispatch_emails_parallel(tasks)
 
 
 def _resolve_customer_whatsapp_phone(db, order_row):
@@ -676,11 +991,12 @@ GOOGLE_CERTS_CACHE = {"keys": {}, "expires_at": 0}
 FIREBASE_PROJECT_ID = "localmarket-auth"
 ADMIN_EMAIL = "vsssteam05@gmail.com"
 
+_INIT_DB_LOCK = threading.Lock()
+
+
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE_PATH, timeout=15)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        g.db = open_db_connection(DATABASE_PATH)
     return g.db
 
 @app.teardown_appcontext
@@ -690,8 +1006,23 @@ def close_db(exception):
         db.close()
 
 def init_db():
-    conn = sqlite3.connect(DATABASE_PATH, timeout=15)
+    with _INIT_DB_LOCK:
+        _init_db_impl()
+
+
+def _init_db_impl():
+    conn = open_db_connection(DATABASE_PATH)
     cursor = conn.cursor()
+    if is_postgres_enabled():
+        try:
+            ver_row = cursor.execute(
+                "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v3'"
+            ).fetchone()
+            if ver_row and ver_row["value"] == "done":
+                conn.close()
+                return
+        except Exception:
+            conn.rollback()
     cursor.executescript("""
     CREATE TABLE IF NOT EXISTS categories (
         id TEXT PRIMARY KEY,
@@ -827,9 +1158,11 @@ def init_db():
         "ALTER TABLE vendors ADD COLUMN qr_reviewed_at TEXT"
     ]:
         try:
+            conn.commit()
             cursor.execute(col_sql)
+            conn.commit()
         except Exception:
-            pass
+            conn.rollback()
 
     # Online UPI Payments Table
     cursor.execute("""
@@ -851,13 +1184,15 @@ def init_db():
         )
     """)
     try:
+        conn.commit()
         cursor.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_tx_active
             ON payments(upper(transaction_id))
             WHERE payment_status != 'REJECTED'
         """)
+        conn.commit()
     except Exception:
-        pass
+        conn.rollback()
 
     # Delivery Partner Access Requests Table (Requires Admin Approval before joining)
     cursor.execute("""
@@ -1151,13 +1486,16 @@ def init_db():
         )
     """)
     try:
+        conn.commit()
         cursor.execute("ALTER TABLE phone_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
     except Exception:
-        pass
+        conn.rollback()
     try:
         cursor.execute("ALTER TABLE phone_otps ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
     except Exception:
-        pass
+        conn.rollback()
 
     # Seed Sample COD Orders for Moodbidri & Mangaluru
     sample_orders = [
@@ -1320,6 +1658,12 @@ def init_db():
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, seed_notifications)
 
+    cursor.execute("""
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES ('schema_seed_version_v3', 'done', datetime('now'))
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1476,8 +1820,7 @@ def verify_firebase_id_token(id_token):
     # Check for vendor demo tokens
     if id_token.startswith("VENDOR_TOKEN_"):
         v_id = id_token.replace("VENDOR_TOKEN_", "").strip()
-        conn = sqlite3.connect(DATABASE_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = open_db_connection(DATABASE_PATH)
         v = conn.execute("SELECT * FROM vendors WHERE id = ?", (v_id,)).fetchone()
         conn.close()
         if v:
@@ -1491,8 +1834,7 @@ def verify_firebase_id_token(id_token):
     # Check for delivery partner tokens
     if id_token.startswith("DELIVERY_TOKEN_"):
         rider_id = id_token.replace("DELIVERY_TOKEN_", "").strip()
-        conn = sqlite3.connect(DATABASE_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = open_db_connection(DATABASE_PATH)
         u = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'delivery_partner'", (rider_id,)).fetchone()
         conn.close()
         if not u:
@@ -1672,7 +2014,7 @@ def health_check():
         "status": "healthy",
         "service": "MAXMARKET Backend API",
         "timestamp": datetime.datetime.now().isoformat(),
-        "database": "sqlite",
+        "database": "postgres" if is_postgres_enabled() else "sqlite",
         "payment": "Cash on Delivery (COD) Only"
     })
 
@@ -2207,7 +2549,7 @@ def handle_categories():
         """, (cat_id, name, data.get("description", ""), data.get("icon", "📦")))
         db.commit()
         return jsonify({"message": "Category created", "id": cat_id}), 201
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, *PG_INTEGRITY_ERRORS):
         return jsonify({"error": "Category name already exists"}), 409
 
 # --- Vendors ---
@@ -2550,6 +2892,19 @@ def handle_vendor_requests():
             link="/",
         )
         db.commit()
+        _send_vendor_request_emails(
+            {
+                "id": req_id,
+                "shop_name": shop_name,
+                "owner_name": owner_name,
+                "email": email,
+                "phone": phone,
+                "address": address,
+                "city": city,
+                "description": description,
+            },
+            event="submitted",
+        )
 
         return jsonify({
             "message": "Shop enablement request submitted successfully! An admin will review and enable your shop.",
@@ -2627,7 +2982,7 @@ def approve_vendor_request(id):
         db,
         "vendor",
         f"Shop Approved: {req_row['shop_name']}",
-        "Congratulations! Your shop is now live on MAXMARKET. Open Seller Portal to add products & UPI QR.",
+        "Congratulations! Your shop is now live on MAXMARKET. Open Seller Portal to add products & manage COD orders.",
         category="vendor",
         recipient_id=vendor_id,
         recipient_email=req_row["email"],
@@ -2644,6 +2999,7 @@ def approve_vendor_request(id):
         link="/admin.html",
     )
     db.commit()
+    _send_vendor_request_emails(dict(req_row), event="approved")
 
     return jsonify({
         "message": f"Shop '{req_row['shop_name']}' approved and enabled successfully!",
@@ -2674,6 +3030,8 @@ def reject_vendor_request(id):
             link="/",
         )
     db.commit()
+    if req_row:
+        _send_vendor_request_emails(dict(req_row), event="rejected", note=notes)
     return jsonify({"message": "Vendor request marked as rejected", "status": "rejected"})
 
 # --- Product Catalog ---
@@ -2807,7 +3165,7 @@ def handle_products():
             data.get("status") or ("out_of_stock" if stock_quantity == 0 else "active")
         ))
         db.commit()
-    except sqlite3.IntegrityError as ie:
+    except (sqlite3.IntegrityError, *PG_INTEGRITY_ERRORS) as ie:
         return jsonify({"error": f"Could not save product due to invalid reference: {ie}"}), 400
     except Exception as exc:
         return jsonify({"error": f"Could not save product: {exc}"}), 500
@@ -2894,7 +3252,7 @@ def handle_single_product(id):
             id
         ))
         db.commit()
-    except sqlite3.IntegrityError as ie:
+    except (sqlite3.IntegrityError, *PG_INTEGRITY_ERRORS) as ie:
         return jsonify({"error": f"Invalid category or vendor reference: {ie}"}), 400
     return jsonify({"message": "Product updated successfully"})
 
@@ -3272,6 +3630,8 @@ def handle_orders():
             delivery_city,
             verified_items,
             final_total,
+            delivery_address=delivery_address,
+            notes=notes,
         )
         whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
 
@@ -3454,6 +3814,13 @@ def cancel_customer_order(id):
     )
     db.commit()
     _send_order_status_email(order_row, "Cancelled", extra_note=reason)
+    _send_vendor_order_status_emails(
+        db,
+        order_row,
+        "Cancelled",
+        f"Customer cancelled order {id}. Reason: {reason}. Item stock has been restored.",
+        also_notify_admin=True,
+    )
     _dispatch_order_whatsapp_notification(db, id, event_type="Cancelled")
     return jsonify({"message": f"Order {id} cancelled cleanly and item stock restored.", "order_status": "Cancelled", "payment_status": "Cancelled"})
 
@@ -3634,6 +4001,21 @@ def update_order_status(id):
         )
     db.commit()
     _send_order_status_email(order_row, new_status)
+    if user["role"] == "vendor":
+        _send_admin_alert_email(
+            f"Vendor Updated Order {id}: {new_status}",
+            f"Seller updated Cash on Delivery order {id} to '{new_status}'.\n\nManage: {SITE_BASE_URL}/admin.html#orders",
+        )
+    else:
+        _send_vendor_order_status_emails(
+            db,
+            order_row,
+            new_status,
+            f"Administrator updated order {id} status to '{new_status}'.",
+            also_notify_admin=False,
+        )
+    if not order_row["delivery_partner_id"] and new_status in ("Confirmed", "Packed", "Ready for Pickup"):
+        _send_rider_job_emails(db, order_row, new_status)
     _dispatch_order_whatsapp_notification(db, id, event_type=new_status)
     return jsonify({"message": f"Order {id} updated to {new_status}", "order_status": new_status, "payment_status": payment_status})
 
@@ -3785,6 +4167,20 @@ def submit_delivery_partner_request():
         link="/delivery.html",
     )
     db.commit()
+    _send_rider_request_emails(
+        {
+            "id": req_id,
+            "full_name": full_name,
+            "email": email,
+            "phone": phone,
+            "vehicle_type": vehicle_type,
+            "vehicle_number": vehicle_number,
+            "license_number": license_number,
+            "area": area,
+            "city": city,
+        },
+        event="submitted",
+    )
 
     return jsonify({
         "message": "Your Delivery Partner application has been submitted! Once the Administrator reviews your details and grants access, you can sign in.",
@@ -3949,6 +4345,7 @@ def reject_delivery_partner_request(id):
         link="/delivery.html",
     )
     db.commit()
+    _send_rider_request_emails(dict(req_row), event="rejected", note=notes)
     return jsonify({"message": f"Delivery Partner request from {req_row['full_name']} was rejected.", "status": "rejected"})
 
 @app.route("/api/delivery-partner/login", methods=["POST"])
@@ -4162,7 +4559,17 @@ def delivery_partner_accept():
             link="/delivery.html",
         )
         db.commit()
-        _send_order_status_email(order_after, "Assigned", extra_note=f"Delivery Partner: {partner_name}")
+        partner_phone = user.get("phone") or ""
+        rider_note = f"Delivery Partner: {partner_name}" + (f" ({partner_phone})" if partner_phone else "")
+        _send_order_status_email(order_after, "Assigned", extra_note=rider_note)
+        _send_vendor_order_status_emails(
+            db,
+            order_after,
+            "Assigned",
+            f"Rider {partner_name}" + (f" ({partner_phone})" if partner_phone else "") + f" claimed delivery for order {order_id}. Please keep items ready for pickup.",
+            also_notify_admin=True,
+        )
+        _send_rider_assigned_email(user.get("email"), partner_name, order_after)
     _dispatch_order_whatsapp_notification(
         db,
         order_id,
@@ -4252,6 +4659,13 @@ def delivery_partner_update_status():
     )
     db.commit()
     _send_order_status_email(row, new_status, extra_note=f"Delivery Partner: {rider_name}")
+    _send_vendor_order_status_emails(
+        db,
+        row,
+        new_status,
+        f"Delivery Partner {rider_name} marked order {order_id} as '{new_status}'.",
+        also_notify_admin=(new_status == "Delivered"),
+    )
     _dispatch_order_whatsapp_notification(db, order_id, event_type=new_status)
     return jsonify({
         "message": f"Order {order_id} marked as {new_status}.",
@@ -4302,7 +4716,7 @@ def list_notifications():
 
     db = get_db()
     rows = db.execute(
-        f"SELECT * FROM notifications WHERE {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT 50",
+        f"SELECT * FROM notifications WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT 50",
         params,
     ).fetchall()
     unread_row = db.execute(

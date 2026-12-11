@@ -5,6 +5,9 @@ let selectedGoogleImageUrl = '';
 let googleImageStart = 0;
 let googlePendingImages = [];
 let currentTab = 'catalog';
+let vendorRequestsError = '';
+let riderRequestsError = '';
+let _lastLoadAllAt = 0;
 
 function paymentBadgeClass(status) {
   const s = String(status || '').toUpperCase();
@@ -65,6 +68,10 @@ async function acceptSession(userData, token = null) {
     setAuthView(true);
     configurePortalRoleUI();
     await loadAll();
+    const initialHashTab = resolveTabFromHash();
+    if (initialHashTab) {
+      window.switchTab(initialHashTab, true);
+    }
     adminNotifController?.refresh();
     msg('authMsg', '');
   } catch (e) {
@@ -222,10 +229,25 @@ $('logoutBtn').onclick = async () => {
   setAuthView(false);
 };
 
+function resolveTabFromHash() {
+  const h = (window.location.hash || '').toLowerCase();
+  if (h.includes('vendor-requests') || h === '#requests') return isVendorView ? null : 'requests';
+  if (h.includes('rider-requests') || h === '#riderrequests') return isVendorView ? null : 'riderrequests';
+  if (h.includes('orders')) return 'orders';
+  if (h.includes('vendors')) return isVendorView ? null : 'vendors';
+  if (h.includes('catalog')) return 'catalog';
+  return null;
+}
+
 window.mmFirebaseAuth?.onAuthStateChanged(async firebaseUser => {
+  const existingToken = window.sessionStorage.getItem('mm_admin_token');
+  if (existingToken) {
+    // Keep explicit Admin/Vendor portal token isolated from customer auth switches in other tabs.
+    return;
+  }
   if (firebaseUser) {
     await acceptSession(firebaseUser);
-  } else if (!window.sessionStorage.getItem('mm_admin_token')) {
+  } else {
     user = null;
     currentVendorShop = null;
     setAuthView(false);
@@ -285,15 +307,24 @@ async function loadAll() {
       renderOrders();
       renderOrdersAnalytics();
     } else {
+      vendorRequestsError = '';
+      riderRequestsError = '';
       const [c, v, p, r, o, rr, analyticsRes] = await Promise.all([
         window.mmApiFetch('/categories').catch(() => []),
         window.mmApiFetch('/vendors').catch(() => []),
         window.mmApiFetch('/products').catch(() => []),
-        window.mmApiFetch('/vendor-requests').catch(() => []),
+        window.mmApiFetch('/vendor-requests').catch(err => {
+          vendorRequestsError = err?.message || 'Unable to load vendor requests.';
+          return [];
+        }),
         window.mmApiFetch('/orders').catch(() => []),
-        window.mmApiFetch('/delivery-partner/requests').catch(() => []),
+        window.mmApiFetch('/delivery-partner/requests').catch(err => {
+          riderRequestsError = err?.message || 'Unable to load delivery partner requests.';
+          return [];
+        }),
         window.mmApiFetch('/orders/analytics').catch(() => null)
       ]);
+      _lastLoadAllAt = Date.now();
 
       categories = c || [];
       vendors = v || [];
@@ -334,7 +365,7 @@ async function loadAll() {
 }
 
 // --- Tab Switching ---
-window.switchTab = function (tab) {
+window.switchTab = function (tab, skipRefresh = false) {
   currentTab = tab;
   ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'myshop', 'categories', 'coupons', 'geofence'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
@@ -347,6 +378,10 @@ window.switchTab = function (tab) {
     loadDeliveryGeofenceSettings();
   } else if (tab === 'coupons') {
     loadCouponsAdmin();
+  } else if (!skipRefresh && ['requests', 'riderrequests', 'orders', 'vendors', 'catalog'].includes(tab)) {
+    if (Date.now() - _lastLoadAllAt > 1500) {
+      loadAll();
+    }
   }
 
   $('vendorFormPage').classList.add('hidden');
@@ -394,6 +429,13 @@ function renderSelects() {
 function renderVendorRequests() {
   const container = $('requestsBody');
   if (!container) return;
+  if (vendorRequestsError) {
+    container.innerHTML = `<div class="empty-state" style="color:#b42318;background:#fef2f2;border:1px solid #fecaca;padding:18px;border-radius:12px;">
+      <b>Could not fetch shop requests:</b> ${escapeHtml(vendorRequestsError)}<br>
+      <button type="button" class="secondary" style="margin-top:10px;" onclick="loadAll()">Retry Loading Requests</button>
+    </div>`;
+    return;
+  }
   const filter = $('requestStatusFilter')?.value;
   let list = [...vendorRequests];
   if (filter) list = list.filter(r => r.status === filter);
@@ -451,6 +493,7 @@ function renderVendorRequests() {
 }
 
 if ($('requestStatusFilter')) $('requestStatusFilter').onchange = renderVendorRequests;
+if ($('refreshVendorRequestsBtn')) $('refreshVendorRequestsBtn').onclick = () => loadAll();
 
 window.approveVendorRequest = async function (id) {
   if (!confirm('Approve this shop? This will automatically create an active vendor in the catalog.')) return;
@@ -490,6 +533,13 @@ window.rejectVendorRequest = async function (id) {
 function renderRiderRequests() {
   const container = $('riderRequestsBody');
   if (!container) return;
+  if (riderRequestsError) {
+    container.innerHTML = `<div class="empty-state" style="color:#b42318;background:#fef2f2;border:1px solid #fecaca;padding:18px;border-radius:12px;">
+      <b>Could not fetch delivery partner requests:</b> ${escapeHtml(riderRequestsError)}<br>
+      <button type="button" class="secondary" style="margin-top:10px;" onclick="loadAll()">Retry Loading Requests</button>
+    </div>`;
+    return;
+  }
   const filter = $('riderReqStatusFilter')?.value;
   let list = [...riderRequests];
   if (filter) list = list.filter(r => r.status === filter);
@@ -547,6 +597,7 @@ function renderRiderRequests() {
 }
 
 if ($('riderReqStatusFilter')) $('riderReqStatusFilter').onchange = renderRiderRequests;
+if ($('refreshRiderRequestsBtn')) $('refreshRiderRequestsBtn').onclick = () => loadAll();
 
 window.approveRiderRequest = async function (id) {
   if (!confirm('Grant Delivery Partner Portal access to this applicant?')) return;
@@ -1525,10 +1576,16 @@ window.addEventListener('storage', e => {
   if (e.key === 'mm-orders-signal' && $('appView') && !$('appView').classList.contains('hidden')) loadAll();
 });
 setInterval(() => {
-  if ($('appView') && !$('appView').classList.contains('hidden') && currentTab === 'orders' && !document.hidden) {
+  if ($('appView') && !$('appView').classList.contains('hidden') && !document.hidden && ['orders', 'requests', 'riderrequests', 'vendors', 'catalog'].includes(currentTab)) {
     loadAll();
   }
 }, 8000);
+window.addEventListener('hashchange', () => {
+  if ($('appView') && !$('appView').classList.contains('hidden')) {
+    const t = resolveTabFromHash();
+    if (t) window.switchTab(t);
+  }
+});
 
 const adminNotifController = window.MMNotifications?.mount({
   container: '#adminNotifMount',

@@ -325,7 +325,7 @@
     });
     const timer = setInterval(function () {
       if (!document.hidden) refresh();
-    }, 20000);
+    }, 10000);
 
     refresh();
 

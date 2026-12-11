@@ -19,7 +19,7 @@
   }
 
   window.mmGetIdToken = async function () {
-    const isAdminPortal = /\/admin\.html$/i.test(window.location.pathname || '');
+    const isAdminPortal = /\/admin(\.html)?$/i.test(window.location.pathname || '');
     if (isAdminPortal && window.sessionStorage.getItem('mm_admin_token')) {
       return window.sessionStorage.getItem('mm_admin_token');
     }
@@ -53,7 +53,7 @@
   };
 
   window.mmRequireClaims = async function (user, expectedRole) {
-    const isAdminPortal = /\/admin\.html$/i.test(window.location.pathname || '');
+    const isAdminPortal = /\/admin(\.html)?$/i.test(window.location.pathname || '');
     if (isAdminPortal && window.sessionStorage.getItem('mm_admin_token')) {
       const storedRole = window.sessionStorage.getItem('mm_user_role') || 'admin';
       return { role: 'authenticated', app_role: storedRole };

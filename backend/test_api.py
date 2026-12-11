@@ -1,10 +1,14 @@
 import os
 import sys
 import json
+import decimal
 import shutil
 import tempfile
 
+os.environ.setdefault("MAXMARKET_FORCE_SQLITE", "1")
+
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import db_compat
 import app as app_module
 
 # Run tests against an isolated temporary copy of the database and uploads folder
@@ -296,11 +300,13 @@ try:
     assert rec_data["order_id"] in cust_mail[1] and order_item["name"] in cust_mail[2]
     assert "Cash on Delivery (COD)" in cust_mail[2]
 
-    # Updating order status should also dispatch status acknowledgement email
+    # Updating order status should dispatch timely status emails to buyer, vendor, and approved riders
     count_before = len(sent_receipts)
     res_conf_mail = client.put(f"/api/orders/{rec_data['order_id']}/status", headers=headers, json={"status": "Confirmed"})
     assert res_conf_mail.status_code == 200
-    assert len(sent_receipts) > count_before and "Confirmed" in sent_receipts[-1][1]
+    new_mails = sent_receipts[count_before:]
+    assert any(m[0] == "buyer@example.com" and "Confirmed" in m[1] for m in new_mails)
+    assert any("arjun.rider" in m[0] for m in new_mails)
     print(f"✓ Order Email Acknowledgement & Status Milestone Emails: Verified for {rec_data['order_id']}")
 
     # 15. COD-Only Enforcement, Customer Order Cancellation (+ Stock Restore) & Analytics
@@ -486,7 +492,109 @@ try:
 finally:
     app_module.verify_firebase_id_token = orig_fb_verify
 
+# 19. Postgres / Neon SQL Compatibility Layer Verification
+pg_ins = db_compat.translate_sql_for_postgres(
+    "INSERT OR IGNORE INTO coupons (code, description) VALUES (?, '10% off? yes')"
+)
+assert "ON CONFLICT DO NOTHING" in pg_ins and "%s" in pg_ins and "'10% off? yes'" in pg_ins
+pg_rep = db_compat.translate_sql_for_postgres(
+    "INSERT OR REPLACE INTO phone_otps (phone, email, code, attempts, expires_at, created_at) VALUES (?, ?, ?, 0, ?, ?)"
+)
+assert "ON CONFLICT (phone, email) DO UPDATE SET" in pg_rep and pg_rep.count("%s") == 5
+pg_ddl = db_compat.translate_sql_for_postgres(
+    "CREATE TABLE t (data BLOB, price REAL, created_at TEXT DEFAULT (datetime('now')))"
+)
+assert "BYTEA" in pg_ddl and "DOUBLE PRECISION" in pg_ddl and "to_char(now() at time zone 'utc'" in pg_ddl
+assert db_compat.translate_sql_for_postgres("PRAGMA foreign_keys = ON") is None
+pg_alt = db_compat.translate_sql_for_postgres("ALTER TABLE orders ADD COLUMN vendor_id TEXT")
+assert "ADD COLUMN IF NOT EXISTS" in pg_alt
+row_obj = db_compat.DbRow(["avg", "raw"], [decimal.Decimal("4.5"), memoryview(b"abc")])
+assert isinstance(row_obj["avg"], float) and row_obj["avg"] == 4.5
+assert row_obj["raw"] == b"abc" and "avg" in row_obj.keys()
+print("✓ Dual Postgres/SQLite Compatibility Adapter: Passed")
+
+# 20. Timely Email Alerts across Vendor Request, COD Order, Status, Claim & Delivery
+sent_email_log = []
+orig_smtp_send = app_module._send_smtp_email
+def _capture_smtp(to_email, subject, body_text):
+    sent_email_log.append((to_email.lower(), subject, body_text))
+    return True, None
+
+app_module.TESTING = True
+app.config["TESTING"] = True
+app_module._send_smtp_email = _capture_smtp
+try:
+    # Vendor shop request triggers email to Admin & Applicant and appears immediately in GET /api/vendor-requests
+    sent_email_log.clear()
+    res_vr2 = client.post("/api/vendor-requests", json={
+        "shopName": "Alangar Spice Depot",
+        "ownerName": "Deepak Shetty",
+        "email": "deepak.shop@example.com",
+        "phone": "+91 99112 23344",
+        "address": "Car Street",
+        "city": "Moodbidri, Mangaluru",
+        "description": "Coastal spices and filter coffee"
+    })
+    assert res_vr2.status_code == 201
+    vr2_id = res_vr2.get_json()["request_id"]
+    vr_admin_list = client.get("/api/vendor-requests", headers=headers).get_json()
+    matched_vr = [x for x in vr_admin_list if x["id"] == vr2_id]
+    assert len(matched_vr) == 1 and matched_vr[0]["shop_name"] == "Alangar Spice Depot"
+    recipients_vr = {r for r, _, _ in sent_email_log}
+    assert app_module.ADMIN_EMAIL.lower() in recipients_vr
+    assert "deepak.shop@example.com" in recipients_vr
+
+    sent_email_log.clear()
+    assert client.post(f"/api/vendor-requests/{vr2_id}/approve", headers=headers).status_code == 200
+    assert any(r == "deepak.shop@example.com" and "Approved" in s for r, s, _ in sent_email_log)
+
+    # Order placed -> Customer + Vendor + Admin receive email
+    sent_email_log.clear()
+    res_o2 = client.post("/api/orders", headers=headers, json={
+        "customer_name": "Kiran Test",
+        "customer_email": "kiran.notify@example.com",
+        "customer_phone": "+91 98450 55555",
+        "delivery_address": "10 Main St, Vidyagiri",
+        "delivery_area": "Vidyagiri, Moodbidri",
+        "delivery_city": "Moodbidri, Mangaluru",
+        "payment_method": "Cash on Delivery (COD)",
+        "items": [{"product_id": "prod-1", "quantity": 1}]
+    })
+    assert res_o2.status_code == 201
+    o2_id = res_o2.get_json()["order_id"]
+    order_recips = {r for r, _, _ in sent_email_log}
+    assert "kiran.notify@example.com" in order_recips
+    assert "greenbasket@maxmarket.local" in order_recips
+    assert app_module.ADMIN_EMAIL.lower() in order_recips
+
+    # Confirmed status -> Customer + Approved Riders receive email
+    sent_email_log.clear()
+    assert client.put(f"/api/orders/{o2_id}/status", headers=headers, json={"status": "Confirmed"}).status_code == 200
+    confirm_recips = {r for r, _, _ in sent_email_log}
+    assert "kiran.notify@example.com" in confirm_recips
+    assert "arjun.rider@maxmarket.local" in confirm_recips
+
+    # Rider claims job -> Customer + Vendor + Admin + Claiming Rider receive email
+    sent_email_log.clear()
+    assert client.post("/api/delivery-partner/accept", headers=rider_headers, json={"order_id": o2_id}).status_code == 200
+    claim_recips = {r for r, _, _ in sent_email_log}
+    assert "kiran.notify@example.com" in claim_recips
+    assert "greenbasket@maxmarket.local" in claim_recips
+    assert "arjun.rider@maxmarket.local" in claim_recips
+    assert app_module.ADMIN_EMAIL.lower() in claim_recips
+
+    # Rider marks Delivered -> Customer + Vendor + Admin receive email
+    sent_email_log.clear()
+    assert client.post("/api/delivery-partner/status", headers=rider_headers, json={"order_id": o2_id, "status": "Delivered"}).status_code == 200
+    deliv_recips = {r for r, _, _ in sent_email_log}
+    assert "kiran.notify@example.com" in deliv_recips
+    assert "greenbasket@maxmarket.local" in deliv_recips
+    assert app_module.ADMIN_EMAIL.lower() in deliv_recips
+    print("✓ Timely Multi-Role Emails (Customer, Vendor, Rider & Admin): Passed")
+finally:
+    app_module._send_smtp_email = orig_smtp_send
+
 print("==================================================")
-print("  ALL 18 TESTS PASSED PERFECTLY!")
+print("  ALL 20 TESTS PASSED PERFECTLY!")
 print("==================================================")
 _tmp_dir.cleanup()

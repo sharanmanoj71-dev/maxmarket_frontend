@@ -1245,6 +1245,14 @@
 
       reqFormEl.reset();
       closeModal('#requestDialog');
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('maxmarket-orders');
+          ch.postMessage({ type: 'vendor-request-submitted', shop_name: payload.shopName || payload.shop_name || '' });
+          ch.close();
+        }
+        localStorage.setItem('mm-orders-signal', String(Date.now()));
+      } catch {}
       toast(res.message || 'Shop request submitted for admin approval!');
       await checkVendorStatus();
     } catch (err) {
@@ -1301,6 +1309,14 @@
       $('#riderRequestForm').reset();
       if ($('#homeRiderCity')) $('#homeRiderCity').value = 'Moodbidri, Mangaluru';
       closeModal('#riderRequestDialog');
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('maxmarket-orders');
+          ch.postMessage({ type: 'rider-request-submitted', email: payload.email });
+          ch.close();
+        }
+        localStorage.setItem('mm-orders-signal', String(Date.now()));
+      } catch {}
       toast(res.message || 'Rider access request submitted for admin approval!');
       await checkRiderStatus();
     } catch (err) {
