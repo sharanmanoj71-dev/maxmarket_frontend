@@ -594,7 +594,26 @@ try:
 finally:
     app_module._send_smtp_email = orig_smtp_send
 
+# 21. Strict 10-Digit Mobile Validation
+res_bad_phone_order = client.post("/api/orders", headers=headers, json={
+    "customer_name": "Short Phone",
+    "customer_phone": "12345",
+    "delivery_address": "10 Main St, Vidyagiri",
+    "items": [{"product_id": "prod-1", "quantity": 1}]
+})
+assert res_bad_phone_order.status_code == 400
+res_bad_phone_vr = client.post("/api/vendor-requests", json={
+    "shopName": "Bad Phone Shop",
+    "ownerName": "Test",
+    "email": "badphone@example.com",
+    "phone": "987654321"
+})
+assert res_bad_phone_vr.status_code == 400
+res_bad_phone_prof = client.put("/api/customer/profile", headers=headers, json={"phone": "98765432109876"})
+assert res_bad_phone_prof.status_code == 400
+print("✓ Strict 10-Digit Mobile Validation: Passed")
+
 print("==================================================")
-print("  ALL 20 TESTS PASSED PERFECTLY!")
+print("  ALL 21 TESTS PASSED PERFECTLY!")
 print("==================================================")
 _tmp_dir.cleanup()

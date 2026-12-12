@@ -248,6 +248,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="js/config.js"></script>
   <script src="js/firebase-init.js"></script>
+  <script src="js/validation.js"></script>
   <script>
     (() => {
       const $ = s => document.querySelector(s);
@@ -345,9 +346,22 @@
         const msg = $('#profAuthMsg');
         const email = $('#profRegEmail').value.trim();
         const pass = $('#profRegPass').value;
+        const regPhoneEl = $('#profRegPhone');
+        const regNameEl = $('#profRegName');
+        if (regNameEl) window.MMValidation?.validateField(regNameEl, { force: true });
+        if (regPhoneEl) {
+          regPhoneEl.setAttribute('required', 'required');
+          const pChk = window.MMValidation?.validateField(regPhoneEl, { force: true });
+          if (pChk && !pChk.ok) {
+            msg.style.color = '#dc2626';
+            msg.textContent = pChk.message;
+            regPhoneEl.focus();
+            return;
+          }
+        }
         const lat = parseFloat($('#profRegLat').value);
         const lng = parseFloat($('#profRegLng').value);
-        if (!email || pass.length < 6) {
+        if (!email || !window.MMValidation?.isValidEmail(email) || pass.length < 6) {
           msg.style.color = '#dc2626';
           msg.textContent = 'Enter a valid email and password (at least 6 characters).';
           return;
@@ -461,6 +475,12 @@
       $('#fullProfileForm').onsubmit = async e => {
         e.preventDefault();
         const msg = $('#profileSaveMsg');
+        const formCheck = window.MMValidation?.validateForm('#fullProfileForm');
+        if (formCheck && !formCheck.ok) {
+          msg.style.color = '#dc2626';
+          msg.textContent = '⚠️ ' + formCheck.message;
+          return;
+        }
         const lat = parseFloat($('#editLat').value);
         const lng = parseFloat($('#editLng').value);
         try {

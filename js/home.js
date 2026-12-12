@@ -1021,7 +1021,11 @@
 
     if (!email || !pass) return authMessage('Please provide an email and password.', true);
     if (pass.length < 6) return authMessage('Password must be at least 6 characters.', true);
-    if (!normalizePhoneClient(phone)) return authMessage('Please enter a valid phone number.', true);
+    const cleanPhone10 = window.MMValidation?.normalizePhone10(phone);
+    if (!cleanPhone10) {
+      if ($('#regPhoneInput')) window.MMValidation?.validateField($('#regPhoneInput'), { force: true });
+      return authMessage('Mobile number must be exactly 10 digits (e.g. 9876543210).', true);
+    }
 
     if (!isNaN(lat) && !isNaN(lng)) {
       try {
@@ -1094,6 +1098,11 @@
       try {
         const name = $('#customerNameInput').value.trim();
         const phone = $('#customerPhoneInput').value.trim();
+        if (phone && !window.MMValidation?.isValidPhone10(phone)) {
+          window.MMValidation?.validateField($('#customerPhoneInput'), { force: true });
+          if (msg) msg.innerHTML = '<span style="color:#dc2626;font-weight:700;">⚠️ Mobile number must be exactly 10 digits.</span>';
+          return;
+        }
         const address = $('#customerAddressInput')?.value.trim() || '';
         const areaVal = $('#customerAreaInput')?.value.trim() || '';
         const cityVal = $('#customerCityInput')?.value.trim() || '';
@@ -1413,10 +1422,16 @@
 
     const paymentMethod = getSelectedPaymentMethod();
     const name = ($('#codCustomerName')?.value || '').trim();
-    const phone = ($('#codCustomerPhone')?.value || '').trim();
+    const rawPhone = ($('#codCustomerPhone')?.value || '').trim();
+    const phone = window.MMValidation?.normalizePhone10(rawPhone) || '';
     const addr = ($('#codCustomerAddress')?.value || '').trim();
-    if (!name || !phone || !addr) {
-      showCheckoutError('Please enter Recipient Name, Contact Phone, and Delivery Address.');
+    if (!name || !addr) {
+      showCheckoutError('Please enter Recipient Name and Delivery Address.');
+      return;
+    }
+    if (!phone) {
+      if ($('#codCustomerPhone')) window.MMValidation?.validateField($('#codCustomerPhone'), { force: true });
+      showCheckoutError('Please enter a valid 10-digit mobile number.');
       return;
     }
 

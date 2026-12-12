@@ -95,6 +95,18 @@ FAST2SMS_API_KEY = os.getenv("FAST2SMS_API_KEY")
 FAST2SMS_ROUTE = os.getenv("FAST2SMS_ROUTE", "q")
 
 
+def _extract_phone_10(raw_phone):
+    """Return exact 10-digit Indian mobile string after stripping optional +91/91 or leading 0, else None."""
+    if not raw_phone:
+        return None
+    digits = "".join(ch for ch in str(raw_phone) if ch.isdigit())
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits if len(digits) == 10 else None
+
+
 def _normalize_phone(raw_phone):
     """Normalize a phone string into E.164 format (defaulting 10-digit numbers to +91)."""
     if not raw_phone:
@@ -2452,6 +2464,11 @@ def customer_profile():
         return jsonify(res)
 
     data = request.get_json() or {}
+    if data.get("phone") not in (None, ""):
+        clean_phone_10 = _extract_phone_10(data.get("phone"))
+        if not clean_phone_10:
+            return jsonify({"error": "Mobile number must be exactly 10 digits (e.g. 9876543210)."}), 400
+        data["phone"] = clean_phone_10
     lat = data.get("latitude")
     lng = data.get("longitude")
 
@@ -2897,6 +2914,11 @@ def handle_vendor_requests():
 
         if not shop_name or not owner_name or not email:
             return jsonify({"error": "Shop name, owner name, and email are required"}), 400
+        if phone:
+            clean_vr_phone = _extract_phone_10(phone)
+            if not clean_vr_phone:
+                return jsonify({"error": "Shop contact mobile number must be exactly 10 digits."}), 400
+            phone = clean_vr_phone
 
         req_id = "req-" + str(uuid.uuid4())[:8]
         db.execute("""
@@ -3460,6 +3482,10 @@ def handle_orders():
             return jsonify({"error": "Please provide your full name for delivery"}), 400
         if not customer_phone:
             return jsonify({"error": "Please provide a contact phone number for delivery"}), 400
+        clean_order_phone = _extract_phone_10(customer_phone)
+        if not clean_order_phone:
+            return jsonify({"error": "Delivery mobile number must be exactly 10 digits."}), 400
+        customer_phone = clean_order_phone
         if not delivery_address:
             return jsonify({"error": "Please provide your delivery address"}), 400
         if not items or len(items) == 0:
@@ -4090,6 +4116,11 @@ def delivery_settings_route():
 def check_delivery_location():
     db = get_db()
     data = request.get_json() or {}
+    if data.get("phone") not in (None, ""):
+        clean_phone_10 = _extract_phone_10(data.get("phone"))
+        if not clean_phone_10:
+            return jsonify({"error": "Mobile number must be exactly 10 digits (e.g. 9876543210)."}), 400
+        data["phone"] = clean_phone_10
     lat = data.get("latitude")
     lng = data.get("longitude")
     if lat is None or lng is None or str(lat).strip() == "" or str(lng).strip() == "":
@@ -4146,6 +4177,10 @@ def submit_delivery_partner_request():
         return jsonify({
             "error": f"Please complete all required rider details: {', '.join(missing)}"
         }), 400
+    clean_rider_phone = _extract_phone_10(phone)
+    if not clean_rider_phone:
+        return jsonify({"error": "Rider mobile number must be exactly 10 digits."}), 400
+    phone = clean_rider_phone
 
     db = get_db()
     existing_approved = db.execute(
