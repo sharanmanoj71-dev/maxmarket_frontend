@@ -1015,10 +1015,20 @@ def _init_db_impl():
     cursor = conn.cursor()
     if is_postgres_enabled():
         try:
+            cursor.execute("SELECT pg_advisory_lock(982451)")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+        try:
             ver_row = cursor.execute(
                 "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v3'"
             ).fetchone()
             if ver_row and ver_row["value"] == "done":
+                try:
+                    cursor.execute("SELECT pg_advisory_unlock(982451)")
+                    conn.commit()
+                except Exception:
+                    pass
                 conn.close()
                 return
         except Exception:
@@ -1665,6 +1675,12 @@ def _init_db_impl():
     """)
 
     conn.commit()
+    if is_postgres_enabled():
+        try:
+            cursor.execute("SELECT pg_advisory_unlock(982451)")
+            conn.commit()
+        except Exception:
+            pass
     conn.close()
 
 # Run database setup on startup
@@ -1881,6 +1897,38 @@ def verify_firebase_id_token(id_token):
         except Exception:
             return None
 
+def _find_active_vendor_for_user(db, uid, email):
+    """Look up an active vendor shop by owner UID or email without untyped SQL parameters."""
+    clean_email = (email or "").strip().lower()
+    if uid:
+        return db.execute(
+            "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
+            (uid, clean_email),
+        ).fetchone()
+    if clean_email:
+        return db.execute(
+            "SELECT * FROM vendors WHERE lower(email) = ? AND email != '' AND status = 'active'",
+            (clean_email,),
+        ).fetchone()
+    return None
+
+
+def _find_vendor_request_for_user(db, uid, email):
+    """Look up the latest vendor_requests row by owner UID or email without untyped SQL parameters."""
+    clean_email = (email or "").strip().lower()
+    if uid:
+        return db.execute(
+            "SELECT * FROM vendor_requests WHERE owner_user_id = ? OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
+            (uid, clean_email),
+        ).fetchone()
+    if clean_email:
+        return db.execute(
+            "SELECT * FROM vendor_requests WHERE lower(email) = ? AND email != '' ORDER BY created_at DESC",
+            (clean_email,),
+        ).fetchone()
+    return None
+
+
 def get_current_user_from_request():
     auth_header = request.headers.get("Authorization", "")
     token = None
@@ -1903,15 +1951,9 @@ def get_current_user_from_request():
     row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
     
     # Check if this user owns an active vendor shop
-    vendor_row = db.execute(
-        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
-        (uid, email)
-    ).fetchone()
+    vendor_row = _find_active_vendor_for_user(db, uid, email)
 
-    req_row = db.execute(
-        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
-        (uid, uid, email)
-    ).fetchone()
+    req_row = _find_vendor_request_for_user(db, uid, email)
 
     role = "customer"
     if email == ADMIN_EMAIL.lower() or uid == "admin-demo-user":
@@ -2068,15 +2110,9 @@ def auth_verify_token():
     phone_verified_now = bool(verified_phone)
 
     # Check if this user owns an active vendor shop
-    vendor_row = db.execute(
-        "SELECT * FROM vendors WHERE (owner_user_id = ? OR (lower(email) = ? AND email != '')) AND status = 'active'",
-        (uid, email)
-    ).fetchone()
+    vendor_row = _find_active_vendor_for_user(db, uid, email)
 
-    req_row = db.execute(
-        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
-        (uid, uid, email)
-    ).fetchone()
+    req_row = _find_vendor_request_for_user(db, uid, email)
 
     role = "customer"
     if email == ADMIN_EMAIL.lower() or uid == "admin-demo-user":
@@ -2818,10 +2854,7 @@ def check_vendor_request_status():
 
     db = get_db()
     # Check if active vendor exists (by authenticated user UID or email)
-    v = db.execute(
-        "SELECT * FROM vendors WHERE ((? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '')) AND status = 'active'",
-        (uid, uid, email)
-    ).fetchone()
+    v = _find_active_vendor_for_user(db, uid, email)
     if v:
         return jsonify({
             "has_request": True,
@@ -2832,10 +2865,7 @@ def check_vendor_request_status():
         })
 
     # Check request table (by authenticated user UID or email)
-    r = db.execute(
-        "SELECT * FROM vendor_requests WHERE (? IS NOT NULL AND owner_user_id = ?) OR (lower(email) = ? AND email != '') ORDER BY created_at DESC",
-        (uid, uid, email)
-    ).fetchone()
+    r = _find_vendor_request_for_user(db, uid, email)
     if r:
         return jsonify({
             "has_request": True,
