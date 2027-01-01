@@ -4298,6 +4298,18 @@ def submit_upi_payment_proof():
     if int(order_row["payment_verified"] or 0) == 1:
         return jsonify({"error": "Payment for this order is already verified."}), 400
 
+    dup_utr = db.execute("""
+        SELECT order_id FROM payments
+        WHERE (upper(coalesce(utr_number, '')) = upper(?) OR upper(coalesce(transaction_id, '')) = upper(?))
+          AND order_id != ?
+          AND lower(coalesce(status, '')) != 'rejected'
+        LIMIT 1
+    """, (utr_number, utr_number, order_id)).fetchone()
+    if dup_utr:
+        return jsonify({
+            "error": f"This UTR ({utr_number}) has already been submitted for order {dup_utr['order_id']}. Please enter the unique UTR for this payment."
+        }), 400
+
     existing_pay = db.execute(
         "SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1",
         (order_id,),
