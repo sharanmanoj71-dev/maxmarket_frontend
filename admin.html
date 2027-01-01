@@ -78,6 +78,12 @@
       <button class="tab-btn" id="tabOrdersBtn" onclick="switchTab('orders')">
         📦 Orders <span class="badge-count" id="tabOrderBadge">0</span>
       </button>
+      <button class="tab-btn" id="tabPaymentsBtn" onclick="switchTab('payments')">
+        💳 Payment Verification <span class="badge-count" id="tabPaymentsBadge">0</span>
+      </button>
+      <button class="tab-btn" id="tabSettlementsBtn" onclick="switchTab('settlements')">
+        💰 Vendor Settlements
+      </button>
       <button class="tab-btn hidden" id="tabMyShopBtn" onclick="switchTab('myshop')">🏪 My Shop Settings</button>
       <button class="tab-btn" id="tabCategoriesBtn" onclick="switchTab('categories')">🏷️ Categories</button>
       <button class="tab-btn" id="tabCouponsBtn" onclick="switchTab('coupons')">🎟️ Promo Coupons</button>
@@ -176,6 +182,67 @@
       </div>
     </section>
 
+    <!-- TAB 4B: Payment Verification (Admin Only) -->
+    <section class="card hidden" id="paymentsSection">
+      <div class="row section-head">
+        <div>
+          <h2>💳 UPI Payment Verification</h2>
+          <p class="muted">Verify credited UPI transactions before releasing multi-vendor sub-orders to shops.</p>
+        </div>
+        <div class="head-actions" style="gap:8px;flex-wrap:wrap;">
+          <select id="paymentStatusFilter" style="width:auto;margin:0;">
+            <option value="all">All Payments</option>
+            <option value="pending_verification" selected>Pending Verification</option>
+            <option value="awaiting_payment">Awaiting Payment</option>
+            <option value="verified">Verified</option>
+            <option value="rejected">Rejected</option>
+          </select>
+          <button type="button" id="refreshPaymentsBtn" class="secondary" style="padding:8px 12px;font-size:12px;">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <!-- Marketplace Receiving UPI Settings -->
+      <div style="background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <div style="flex:1;min-width:210px;">
+          <label style="font-size:11px;font-weight:700;color:#0b3d91;display:block;margin-bottom:4px;">Marketplace Receiving UPI ID (Fallback for shops without UPI)</label>
+          <input id="adminMarketplaceUpiInput" placeholder="e.g. maxmarket.admin@okaxis" style="margin:0;">
+        </div>
+        <div style="flex:1;min-width:190px;">
+          <label style="font-size:11px;font-weight:700;color:#0b3d91;display:block;margin-bottom:4px;">Payee Display Name</label>
+          <input id="adminMarketplaceUpiNameInput" placeholder="MAXMARKET Marketplace" style="margin:0;">
+        </div>
+        <button type="button" id="saveMarketplaceUpiBtn" style="margin:0;">Save Receiving UPI</button>
+        <span id="marketplaceUpiMsg" class="msg" style="margin:0;"></span>
+      </div>
+
+      <div id="paymentsBody" style="margin-top:16px;">
+        <p class="muted">Loading UPI payments…</p>
+      </div>
+    </section>
+
+    <!-- TAB 4C: Vendor Settlements (Admin Only) -->
+    <section class="card hidden" id="settlementsSection">
+      <div class="row section-head">
+        <div>
+          <h2>💰 Vendor Settlements &amp; Payouts</h2>
+          <p class="muted">Review verified vendor payables, transfer payouts manually via authorised arrangement, and record transaction references.</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" id="refreshSettlementsBtn" class="secondary" style="padding:8px 12px;font-size:12px;">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <h3 style="margin-top:16px;font-size:15px;">Vendor-wise Payable Summary</h3>
+      <div id="settlementsSummaryBody" style="margin-top:10px;">
+        <p class="muted">Loading vendor summary…</p>
+      </div>
+
+      <h3 style="margin-top:20px;font-size:15px;">Settlement History &amp; Payout Actions</h3>
+      <div id="settlementsHistoryBody" style="margin-top:10px;">
+        <p class="muted">Loading settlement history…</p>
+      </div>
+    </section>
+
     <!-- TAB: My Shop Profile (Vendor Only) -->
     <section class="card hidden" id="myshopSection">
       <div class="row section-head">
@@ -190,6 +257,7 @@
         <input id="myShopPhoneInput" placeholder="Contact Phone *">
         <input id="myShopCityInput" placeholder="City *">
         <input id="myShopAddressInput" placeholder="Shop Address *">
+        <input id="myShopUpiInput" placeholder="Shop UPI ID (leave blank for Admin UPI)">
         <input id="myShopImageInput" type="file" accept="image/*">
         <textarea id="myShopDescInput" placeholder="Shop description & business story..." style="grid-column:1/-1;"></textarea>
       </div>
@@ -197,6 +265,7 @@
         <button id="saveMyShopBtn" type="button">Save Shop Details</button>
       </div>
       <p id="myShopMsg" class="msg"></p>
+      <div id="vendorMySettlementsBox" style="margin-top:20px;padding-top:16px;border-top:1px solid var(--line);"></div>
     </section>
 
     <!-- TAB 5: Categories Section (Admin Only) -->
@@ -323,6 +392,7 @@
           <input id="vendorEmail" type="email" placeholder="Email">
           <input id="vendorAddress" placeholder="Address">
           <input id="vendorCity" placeholder="City">
+          <input id="vendorUpi" placeholder="Shop UPI ID (defaults to Admin UPI if blank)">
           <input id="vendorDescription" placeholder="Business description">
           <input id="vendorImage" type="file" accept="image/*">
         </div>

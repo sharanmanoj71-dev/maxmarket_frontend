@@ -1033,7 +1033,7 @@ def _init_db_impl():
             conn.rollback()
         try:
             ver_row = cursor.execute(
-                "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v4'"
+                "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v5'"
             ).fetchone()
             if ver_row and ver_row["value"] == "done":
                 try:
@@ -1177,7 +1177,11 @@ def _init_db_impl():
         "ALTER TABLE vendors ADD COLUMN qr_rejection_reason TEXT",
         "ALTER TABLE vendors ADD COLUMN qr_submitted_at TEXT",
         "ALTER TABLE vendors ADD COLUMN qr_reviewed_by TEXT",
-        "ALTER TABLE vendors ADD COLUMN qr_reviewed_at TEXT"
+        "ALTER TABLE vendors ADD COLUMN qr_reviewed_at TEXT",
+        "ALTER TABLE vendor_requests ADD COLUMN upi_id TEXT",
+        "ALTER TABLE orders ADD COLUMN is_multi_vendor INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE orders ADD COLUMN vendor_release_status TEXT NOT NULL DEFAULT 'released'",
+        "ALTER TABLE payments ADD COLUMN upi_id TEXT"
     ]:
         try:
             conn.commit()
@@ -1192,29 +1196,98 @@ def _init_db_impl():
             id TEXT PRIMARY KEY,
             order_id TEXT NOT NULL,
             customer_id TEXT,
+            customer_email TEXT,
             vendor_id TEXT,
             amount REAL NOT NULL DEFAULT 0.0,
             payment_method TEXT NOT NULL DEFAULT 'Online Payment (UPI)',
-            transaction_id TEXT NOT NULL,
-            screenshot_url TEXT NOT NULL,
+            upi_id TEXT,
+            upi_link TEXT,
+            qr_url TEXT,
+            utr_number TEXT,
+            transaction_id TEXT DEFAULT '',
+            screenshot_url TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'awaiting_payment',
             payment_status TEXT NOT NULL DEFAULT 'PENDING VERIFICATION',
-            submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+            submitted_at TEXT DEFAULT (datetime('now')),
             verified_by TEXT,
             verified_at TEXT,
             rejection_reason TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
         )
     """)
-    try:
-        conn.commit()
-        cursor.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_tx_active
-            ON payments(upper(transaction_id))
-            WHERE payment_status != 'REJECTED'
-        """)
-        conn.commit()
-    except Exception:
-        conn.rollback()
+
+    # Multi-Vendor Sub-Orders (1 Main Order -> N Vendor Orders)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vendor_orders (
+            id TEXT PRIMARY KEY,
+            main_order_id TEXT NOT NULL,
+            vendor_id TEXT NOT NULL,
+            vendor_name TEXT NOT NULL,
+            items_json TEXT NOT NULL,
+            subtotal_amount REAL NOT NULL DEFAULT 0.0,
+            discount_amount REAL NOT NULL DEFAULT 0.0,
+            net_payable_amount REAL NOT NULL DEFAULT 0.0,
+            release_status TEXT NOT NULL DEFAULT 'unreleased',
+            order_status TEXT NOT NULL DEFAULT 'Pending',
+            released_at TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (main_order_id) REFERENCES orders(id) ON DELETE CASCADE,
+            FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_vendor_orders_main ON vendor_orders (main_order_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_vendor_orders_vendor ON vendor_orders (vendor_id, release_status)")
+
+    # Manual Vendor Settlement Ledger
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vendor_settlements (
+            id TEXT PRIMARY KEY,
+            vendor_id TEXT NOT NULL,
+            vendor_name TEXT NOT NULL,
+            vendor_upi_id TEXT,
+            vendor_order_id TEXT NOT NULL,
+            main_order_id TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'Pending',
+            settlement_status TEXT NOT NULL DEFAULT 'Pending',
+            payout_method TEXT DEFAULT 'UPI / Bank Transfer',
+            payout_reference TEXT,
+            paid_by TEXT,
+            paid_at TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(vendor_order_id),
+            FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE,
+            FOREIGN KEY (vendor_order_id) REFERENCES vendor_orders(id) ON DELETE CASCADE,
+            FOREIGN KEY (main_order_id) REFERENCES orders(id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_vendor_settlements_vendor ON vendor_settlements (vendor_id, status)")
+
+    for post_col_sql in [
+        "ALTER TABLE payments ADD COLUMN customer_email TEXT",
+        "ALTER TABLE payments ADD COLUMN upi_id TEXT",
+        "ALTER TABLE payments ADD COLUMN upi_link TEXT",
+        "ALTER TABLE payments ADD COLUMN qr_url TEXT",
+        "ALTER TABLE payments ADD COLUMN utr_number TEXT",
+        "ALTER TABLE payments ADD COLUMN status TEXT NOT NULL DEFAULT 'awaiting_payment'",
+        "ALTER TABLE payments ADD COLUMN created_at TEXT NOT NULL DEFAULT (datetime('now'))",
+        "ALTER TABLE payments ADD COLUMN updated_at TEXT NOT NULL DEFAULT (datetime('now'))",
+        "ALTER TABLE vendor_orders ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE vendor_orders ADD COLUMN net_payable_amount REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE vendor_settlements ADD COLUMN status TEXT NOT NULL DEFAULT 'Pending'",
+        "ALTER TABLE vendor_settlements ADD COLUMN payout_method TEXT DEFAULT 'UPI / Bank Transfer'",
+    ]:
+        try:
+            conn.commit()
+            cursor.execute(post_col_sql)
+            conn.commit()
+        except Exception:
+            conn.rollback()
 
     # Delivery Partner Access Requests Table (Requires Admin Approval before joining)
     cursor.execute("""
@@ -1321,13 +1394,15 @@ def _init_db_impl():
             ("region_moodbidri_v1", "done")
         ])
 
-    # Seed Default Delivery Geofence Settings (Moodbidri, Mangaluru Hub, 25km radius covering Moodbidri & Mangaluru)
+    # Seed Default Delivery Geofence & Marketplace UPI Settings
     default_delivery_settings = [
         ("delivery_hub_name", "MAXMARKET Central Hub (Moodbidri, Mangaluru)"),
         ("delivery_hub_lat", "13.0692"),
         ("delivery_hub_lng", "74.9960"),
         ("delivery_max_radius_km", "25.0"),
-        ("delivery_range_enabled", "true")
+        ("delivery_range_enabled", "true"),
+        ("marketplace_upi_id", os.getenv("MARKETPLACE_UPI_ID", "maxmarket.admin@okaxis")),
+        ("marketplace_upi_name", os.getenv("MARKETPLACE_UPI_NAME", "MAXMARKET Marketplace"))
     ]
     cursor.executemany("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", default_delivery_settings)
 
@@ -1724,8 +1799,17 @@ def _init_db_impl():
     """, seed_notifications)
 
     cursor.execute("""
+        UPDATE vendors
+        SET upi_id = COALESCE(
+            NULLIF(TRIM(upi_id), ''),
+            (SELECT value FROM app_settings WHERE key = 'marketplace_upi_id')
+        )
+        WHERE upi_id IS NULL OR TRIM(upi_id) = ''
+    """)
+
+    cursor.execute("""
         INSERT INTO app_settings (key, value, updated_at)
-        VALUES ('schema_seed_version_v4', 'done', datetime('now'))
+        VALUES ('schema_seed_version_v5', 'done', datetime('now'))
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
     """)
 
@@ -2574,6 +2658,64 @@ def customer_profile():
         }
     return jsonify({"message": "Profile updated successfully", "user": res})
 
+
+def _get_marketplace_upi_config(db):
+    """Return configured marketplace receiving UPI ID and payee name."""
+    upi_row = db.execute("SELECT value FROM app_settings WHERE key = 'marketplace_upi_id'").fetchone()
+    name_row = db.execute("SELECT value FROM app_settings WHERE key = 'marketplace_upi_name'").fetchone()
+    upi_id = (upi_row["value"] if upi_row and upi_row["value"] else "maxmarket.admin@okaxis").strip()
+    payee_name = (name_row["value"] if name_row and name_row["value"] else "MAXMARKET Marketplace").strip()
+    return {"upi_id": upi_id, "payee_name": payee_name}
+
+
+def _build_upi_payment_info(upi_id, payee_name, amount, order_id):
+    """Build UPI deep link and QR image URL for an exact order amount and reference."""
+    amt_str = f"{float(amount or 0):.2f}"
+    note = f"MAXMARKET Order {order_id}"
+    upi_link = (
+        f"upi://pay?pa={quote_plus(upi_id)}"
+        f"&pn={quote_plus(payee_name)}"
+        f"&am={amt_str}"
+        f"&tr={quote_plus(order_id)}"
+        f"&tn={quote_plus(note)}"
+        f"&cu=INR"
+    )
+    qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=240x240&data={quote_plus(upi_link)}"
+    return {
+        "upi_id": upi_id,
+        "payee_name": payee_name,
+        "amount": round(float(amount or 0), 2),
+        "order_id": order_id,
+        "upi_link": upi_link,
+        "qr_url": qr_url,
+    }
+
+
+@app.route("/api/admin/upi-settings", methods=["GET", "PUT"])
+def admin_upi_settings():
+    db = get_db()
+    if request.method == "GET":
+        return jsonify(_get_marketplace_upi_config(db))
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+    data = request.get_json(silent=True) or {}
+    upi_id = (data.get("upi_id") or "").strip()
+    payee_name = (data.get("payee_name") or "MAXMARKET Marketplace").strip()
+    if not upi_id or "@" not in upi_id:
+        return jsonify({"error": "Please enter a valid UPI ID (e.g. maxmarket.admin@okaxis)."}), 400
+    for k, v in [("marketplace_upi_id", upi_id), ("marketplace_upi_name", payee_name)]:
+        exists = db.execute("SELECT key FROM app_settings WHERE key = ?", (k,)).fetchone()
+        if exists:
+            db.execute("UPDATE app_settings SET value = ? WHERE key = ?", (v, k))
+        else:
+            db.execute("INSERT INTO app_settings (key, value) VALUES (?, ?)", (k, v))
+    db.commit()
+    return jsonify({
+        "message": "Marketplace receiving UPI settings updated.",
+        **_get_marketplace_upi_config(db)
+    })
+
 @app.route("/api/customer/saved", methods=["GET", "POST"])
 def customer_saved():
     user = get_current_user_from_request()
@@ -2673,9 +2815,11 @@ def handle_vendors():
         return jsonify({"error": "Vendor name is required"}), 400
 
     vendor_id = "ven-" + str(uuid.uuid4())[:8]
+    fallback_upi = _get_marketplace_upi_config(db)["upi_id"]
+    ven_upi = (data.get("upi_id") or data.get("upiId") or "").strip() or fallback_upi
     db.execute("""
-        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, upi_id, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         vendor_id,
         data.get("owner_user_id"),
@@ -2687,6 +2831,7 @@ def handle_vendors():
         data.get("city", ""),
         data.get("description", ""),
         data.get("logo_url", ""),
+        ven_upi,
         data.get("status", "active")
     ))
     db.commit()
@@ -2723,6 +2868,12 @@ def handle_single_vendor(id):
 
     # PUT
     data = request.get_json() or {}
+    next_upi = row["upi_id"] if "upi_id" in row.keys() else None
+    if "upi_id" in data or "upiId" in data:
+        raw_upi = (data.get("upi_id") if "upi_id" in data else data.get("upiId")) or ""
+        next_upi = raw_upi.strip() or _get_marketplace_upi_config(db)["upi_id"]
+    elif not (next_upi or "").strip():
+        next_upi = _get_marketplace_upi_config(db)["upi_id"]
     db.execute("""
         UPDATE vendors
         SET name = coalesce(?, name),
@@ -2733,6 +2884,7 @@ def handle_single_vendor(id):
             city = coalesce(?, city),
             description = coalesce(?, description),
             logo_url = coalesce(?, logo_url),
+            upi_id = ?,
             status = coalesce(?, status),
             updated_at = datetime('now')
         WHERE id = ?
@@ -2745,6 +2897,7 @@ def handle_single_vendor(id):
         data.get("city"),
         data.get("description"),
         data.get("logo_url"),
+        next_upi,
         data.get("status") if user["role"] == "admin" else row["status"],
         id
     ))
@@ -2786,13 +2939,43 @@ def vendor_my_shop():
             ORDER BY p.created_at DESC
         """, (vendor_row["id"],)).fetchall()
 
-        # Orders containing this vendor's products
-        orders_rows = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        # Released Vendor Sub-Orders belonging strictly to this vendor
+        vo_rows = db.execute("""
+            SELECT vo.*, o.customer_name, o.customer_email, o.customer_phone,
+                   o.delivery_address, o.delivery_area, o.delivery_city, o.notes,
+                   o.payment_method, o.payment_status, o.payment_verified,
+                   o.total_amount, o.delivery_partner_name, o.delivery_partner_phone,
+                   o.created_at as main_created_at
+            FROM vendor_orders vo
+            JOIN orders o ON vo.main_order_id = o.id
+            WHERE vo.vendor_id = ? AND vo.release_status = 'released'
+            ORDER BY vo.created_at DESC
+        """, (vendor_row["id"],)).fetchall()
         vendor_orders = []
-        for r in orders_rows:
+        seen_main_ids = set()
+        for r in vo_rows:
+            o = dict(r)
+            seen_main_ids.add(o["main_order_id"])
+            try:
+                o["items"] = json.loads(o["items_json"] or "[]")
+            except Exception:
+                o["items"] = []
+            o["vendor_subtotal"] = float(o.get("subtotal_amount") or 0.0)
+            o["vendor_order_id"] = o["id"]
+            o["id"] = o["main_order_id"]
+            vendor_orders.append(o)
+
+        # Backwards-compatibility fallback for legacy seeded orders without vendor_orders rows
+        legacy_rows = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        for r in legacy_rows:
+            if r["id"] in seen_main_ids:
+                continue
+            rel_st = (r["vendor_release_status"] if "vendor_release_status" in r.keys() else "released") or "released"
+            if rel_st != "released":
+                continue
             o = dict(r)
             try:
-                items = json.loads(o["items_json"])
+                items = json.loads(o["items_json"] or "[]")
             except Exception:
                 items = []
             matching_items = [i for i in items if i.get("vendor_id") == vendor_row["id"]]
@@ -2801,16 +2984,29 @@ def vendor_my_shop():
                 o["vendor_subtotal"] = sum(i.get("subtotal", i.get("price", 0) * i.get("quantity", 1)) for i in matching_items)
                 vendor_orders.append(o)
 
+        settlement_rows = db.execute("""
+            SELECT * FROM vendor_settlements
+            WHERE vendor_id = ?
+            ORDER BY created_at DESC
+        """, (vendor_row["id"],)).fetchall()
+
         return jsonify({
             "has_shop": True,
             "vendor": dict(vendor_row),
             "products": [dict(p) for p in products],
             "orders": vendor_orders,
+            "settlements": [dict(s) for s in settlement_rows],
             "request": dict(req_row) if req_row else None
         })
 
     # PUT: Update my shop profile
     data = request.get_json() or {}
+    next_upi = vendor_row["upi_id"] if "upi_id" in vendor_row.keys() else None
+    if "upi_id" in data or "upiId" in data:
+        raw_upi = (data.get("upi_id") if "upi_id" in data else data.get("upiId")) or ""
+        next_upi = raw_upi.strip() or _get_marketplace_upi_config(db)["upi_id"]
+    elif not (next_upi or "").strip():
+        next_upi = _get_marketplace_upi_config(db)["upi_id"]
     db.execute("""
         UPDATE vendors
         SET name = coalesce(?, name),
@@ -2820,6 +3016,7 @@ def vendor_my_shop():
             city = coalesce(?, city),
             description = coalesce(?, description),
             logo_url = coalesce(?, logo_url),
+            upi_id = ?,
             updated_at = datetime('now')
         WHERE id = ?
     """, (
@@ -2830,6 +3027,7 @@ def vendor_my_shop():
         data.get("city"),
         data.get("description"),
         data.get("logo_url"),
+        next_upi,
         vendor_row["id"]
     ))
     db.commit()
@@ -2949,6 +3147,7 @@ def handle_vendor_requests():
         description = (data.get("description") or "").strip()
         city = (data.get("city") or data.get("area") or "").strip()
         address = (data.get("address") or "").strip()
+        upi_id = (data.get("upiId") or data.get("upi_id") or "").strip() or _get_marketplace_upi_config(db)["upi_id"]
 
         user = get_current_user_from_request()
         owner_user_id = user["uid"] if user else None
@@ -2965,9 +3164,9 @@ def handle_vendor_requests():
 
         req_id = "req-" + str(uuid.uuid4())[:8]
         db.execute("""
-            INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-        """, (req_id, owner_user_id, shop_name, owner_name, email, phone, address, city, description))
+            INSERT INTO vendor_requests (id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, upi_id, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+        """, (req_id, owner_user_id, shop_name, owner_name, email, phone, address, city, description, upi_id))
         _create_notification(
             db,
             "admin",
@@ -3005,7 +3204,8 @@ def handle_vendor_requests():
             "message": "Shop enablement request submitted successfully! An admin will review and enable your shop.",
             "request_id": req_id,
             "status": "pending",
-            "shop_name": shop_name
+            "shop_name": shop_name,
+            "upi_id": upi_id
         }), 201
 
     # GET (Admin only)
@@ -3048,9 +3248,13 @@ def approve_vendor_request(id):
         user_row = db.execute("SELECT id, role FROM users WHERE lower(email) = lower(?)", (req_row["email"],)).fetchone()
     owner_user_id = user_row["id"] if user_row else (req_owner_uid or ("user-" + str(uuid.uuid4())[:8]))
 
+    req_upi_id = (req_row["upi_id"] if "upi_id" in req_row.keys() else "") or ""
+    if not req_upi_id.strip():
+        req_upi_id = _get_marketplace_upi_config(db)["upi_id"]
+
     db.execute("""
-        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+        INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, upi_id, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
     """, (
         vendor_id,
         owner_user_id,
@@ -3061,7 +3265,8 @@ def approve_vendor_request(id):
         req_row["address"] or "",
         req_row["city"] or "",
         req_row["description"] or "",
-        logo_url
+        logo_url,
+        req_upi_id
     ))
 
     # Also upgrade user role to 'vendor' without overwriting existing profile/admin data
@@ -3618,19 +3823,20 @@ def handle_orders():
         final_total = round(max(0.0, subtotal_amount - discount_amount), 2)
 
         raw_method = (data.get("payment_method") or "Cash on Delivery (COD)").strip()
-        if raw_method.lower() in ("online payment (upi)", "upi", "online", "online_upi", "card", "netbanking"):
-            return jsonify({
-                "error": "Online payment has been disabled. MAXMARKET accepts Cash on Delivery (COD) only."
-            }), 400
-        payment_method = "Cash on Delivery (COD)"
+        is_upi = raw_method.lower() in ("online payment (upi)", "upi", "online", "online_upi", "upi payment")
+        payment_method = "Online Payment (UPI)" if is_upi else "Cash on Delivery (COD)"
+
         vendor_ids = list(dict.fromkeys(i["vendor_id"] for i in verified_items if i.get("vendor_id")))
         primary_vendor_id = vendor_ids[0] if len(vendor_ids) == 1 else None
+        is_multi_vendor = 1 if len(vendor_ids) > 1 else 0
 
         for new_stock, new_status, prod_id in stock_updates:
             db.execute("UPDATE products SET stock_quantity = ?, status = ? WHERE id = ?", (new_stock, new_status, prod_id))
 
-        order_id = "COD-" + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
-        initial_payment_status = "Pending (COD on arrival)"
+        prefix = "UPI-" if is_upi else "COD-"
+        order_id = prefix + datetime.datetime.now().strftime("%Y%m%d") + "-" + str(uuid.uuid4())[:4].upper()
+        initial_payment_status = "Pending UPI Payment" if is_upi else "Pending (COD on arrival)"
+        release_status = "unreleased" if is_upi else "released"
 
         db.execute("""
             INSERT INTO orders (
@@ -3638,15 +3844,97 @@ def handle_orders():
                 delivery_address, delivery_area, delivery_city, notes,
                 payment_method, payment_status, order_status,
                 subtotal_amount, discount_amount, coupon_code, total_amount,
-                items_json, delivery_latitude, delivery_longitude, vendor_id, payment_verified
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                items_json, delivery_latitude, delivery_longitude, vendor_id, payment_verified,
+                is_multi_vendor, vendor_release_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         """, (
             order_id, customer_id, customer_name, customer_email, customer_phone,
             delivery_address, delivery_area, delivery_city, notes,
             payment_method, initial_payment_status,
             subtotal_amount, discount_amount, coupon_code or None, final_total,
-            json.dumps(verified_items), delivery_lat, delivery_lng, primary_vendor_id
+            json.dumps(verified_items), delivery_lat, delivery_lng, primary_vendor_id,
+            is_multi_vendor, release_status
         ))
+
+        # Group items by vendor into vendor_orders sub-orders (proportionally allocating any discount)
+        vendor_groups = {}
+        for item in verified_items:
+            vid = item.get("vendor_id") or "__platform__"
+            if vid not in vendor_groups:
+                vendor_groups[vid] = {
+                    "vendor_id": item.get("vendor_id"),
+                    "vendor_name": item.get("vendor_name") or "MAXMARKET Store",
+                    "items": [],
+                    "subtotal": 0.0,
+                }
+            vendor_groups[vid]["items"].append(item)
+            vendor_groups[vid]["subtotal"] += float(item.get("line_total", 0) or 0)
+
+        group_list = list(vendor_groups.values())
+        remaining_discount = round(discount_amount, 2)
+        created_vendor_orders = []
+        for idx, grp in enumerate(group_list):
+            v_sub = round(grp["subtotal"], 2)
+            if idx == len(group_list) - 1:
+                v_disc = round(max(0.0, remaining_discount), 2)
+            else:
+                share = (v_sub / subtotal_amount) if subtotal_amount > 0 else 0.0
+                v_disc = round(min(remaining_discount, discount_amount * share), 2)
+                remaining_discount = round(remaining_discount - v_disc, 2)
+            v_net = round(max(0.0, v_sub - v_disc), 2)
+            vo_id = f"VO-{order_id}-{idx + 1}"
+            db.execute("""
+                INSERT INTO vendor_orders (
+                    id, main_order_id, vendor_id, vendor_name,
+                    subtotal_amount, discount_amount, net_payable_amount,
+                    items_json, release_status, order_status,
+                    released_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+            """, (
+                vo_id,
+                order_id,
+                grp["vendor_id"],
+                grp["vendor_name"],
+                v_sub,
+                v_disc,
+                v_net,
+                json.dumps(grp["items"]),
+                release_status,
+                None if is_upi else datetime.datetime.now().isoformat(),
+            ))
+            created_vendor_orders.append({
+                "id": vo_id,
+                "main_order_id": order_id,
+                "vendor_id": grp["vendor_id"],
+                "vendor_name": grp["vendor_name"],
+                "subtotal_amount": v_sub,
+                "discount_amount": v_disc,
+                "net_payable_amount": v_net,
+                "items": grp["items"],
+                "release_status": release_status,
+                "order_status": "Pending",
+            })
+
+        upi_payment_info = None
+        if is_upi:
+            upi_cfg = _get_marketplace_upi_config(db)
+            upi_payment_info = _build_upi_payment_info(
+                upi_cfg["upi_id"],
+                upi_cfg["payee_name"],
+                final_total,
+                order_id,
+            )
+            pay_id = "PAY-" + str(uuid.uuid4())[:8].upper()
+            db.execute("""
+                INSERT INTO payments (
+                    id, order_id, customer_id, customer_email, amount,
+                    upi_id, upi_link, qr_url, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment')
+            """, (
+                pay_id, order_id, customer_id, customer_email, final_total,
+                upi_payment_info["upi_id"], upi_payment_info["upi_link"], upi_payment_info["qr_url"]
+            ))
+
         db.commit()
 
         created_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -3666,83 +3954,121 @@ def handle_orders():
             "discount_amount": discount_amount,
             "coupon_code": coupon_code or None,
             "total_amount": final_total,
+            "is_multi_vendor": is_multi_vendor,
+            "vendor_release_status": release_status,
         }
         order_obj["items"] = verified_items
+        order_obj["vendor_orders"] = created_vendor_orders
+        if upi_payment_info:
+            order_obj["upi_payment"] = upi_payment_info
 
-        # In-app notifications across Customer, Vendor(s), Admin & Riders
-        _create_notification(
-            db,
-            "customer",
-            f"Order Placed: {order_id}",
-            f"Cash on Delivery order confirmed for ₹{final_total:.2f} to {delivery_area or delivery_city or delivery_address}.",
-            category="order",
-            recipient_id=customer_id,
-            recipient_email=customer_email,
-            order_id=order_id,
-            link="/#orders",
-        )
-        _notify_order_vendors(
-            db,
-            created_row or {**order_obj, "items_json": json.dumps(verified_items), "vendor_id": primary_vendor_id},
-            f"New COD Order: {order_id}",
-            f"{customer_name} ({delivery_area or delivery_city or 'Moodbidri'}) ordered ₹{final_total:.2f}.",
-            category="order",
-        )
-        _create_notification(
-            db,
-            "admin",
-            f"New COD Order Placed: {order_id}",
-            f"{customer_name} · ₹{final_total:.2f} (COD) -> {delivery_area or delivery_city}.",
-            category="order",
-            order_id=order_id,
-            link="/admin.html#orders",
-        )
-        _notify_delivery_partners(
-            db,
-            f"New COD Delivery Job: {order_id}",
-            f"Drop: {delivery_area or delivery_address}, {delivery_city or 'Moodbidri'} · Collect ₹{final_total:.2f} COD.",
-            category="delivery",
-            order_id=order_id,
-        )
+        # In-app notifications
+        if is_upi:
+            _create_notification(
+                db,
+                "customer",
+                f"UPI Order Created: {order_id}",
+                f"Complete UPI payment of ₹{final_total:.2f} and upload your UTR + screenshot for Admin verification.",
+                category="payment",
+                recipient_id=customer_id,
+                recipient_email=customer_email,
+                order_id=order_id,
+                link="/#orders",
+            )
+            _create_notification(
+                db,
+                "admin",
+                f"New UPI Order Awaiting Payment: {order_id}",
+                f"{customer_name} · ₹{final_total:.2f} (UPI) across {len(created_vendor_orders)} vendor(s).",
+                category="payment",
+                order_id=order_id,
+                link="/admin.html#payments",
+            )
+        else:
+            _create_notification(
+                db,
+                "customer",
+                f"Order Placed: {order_id}",
+                f"Cash on Delivery order confirmed for ₹{final_total:.2f} to {delivery_area or delivery_city or delivery_address}.",
+                category="order",
+                recipient_id=customer_id,
+                recipient_email=customer_email,
+                order_id=order_id,
+                link="/#orders",
+            )
+            _notify_order_vendors(
+                db,
+                created_row or {**order_obj, "items_json": json.dumps(verified_items), "vendor_id": primary_vendor_id},
+                f"New COD Order: {order_id}",
+                f"{customer_name} ({delivery_area or delivery_city or 'Moodbidri'}) ordered ₹{final_total:.2f}.",
+                category="order",
+            )
+            _create_notification(
+                db,
+                "admin",
+                f"New COD Order Placed: {order_id}",
+                f"{customer_name} · ₹{final_total:.2f} (COD) -> {delivery_area or delivery_city}.",
+                category="order",
+                order_id=order_id,
+                link="/admin.html#orders",
+            )
+            _notify_delivery_partners(
+                db,
+                f"New COD Delivery Job: {order_id}",
+                f"Drop: {delivery_area or delivery_address}, {delivery_city or 'Moodbidri'} · Collect ₹{final_total:.2f} COD.",
+                category="delivery",
+                order_id=order_id,
+            )
         db.commit()
 
-        confirmation_email_sent = _send_order_confirmation_email(
-            customer_email,
-            order_id,
-            customer_name,
-            customer_phone,
-            delivery_address,
-            delivery_area,
-            delivery_city,
-            verified_items,
-            final_total,
-            subtotal_amount=subtotal_amount,
-            discount_amount=discount_amount,
-            coupon_code=coupon_code or None,
-        )
-        _send_vendor_order_emails(
-            db,
-            order_id,
-            customer_name,
-            customer_phone,
-            delivery_area,
-            delivery_city,
-            verified_items,
-            final_total,
-            delivery_address=delivery_address,
-            notes=notes,
-        )
-        whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
+        confirmation_email_sent = False
+        whatsapp_notified = False
+        if not is_upi:
+            confirmation_email_sent = _send_order_confirmation_email(
+                customer_email,
+                order_id,
+                customer_name,
+                customer_phone,
+                delivery_address,
+                delivery_area,
+                delivery_city,
+                verified_items,
+                final_total,
+                subtotal_amount=subtotal_amount,
+                discount_amount=discount_amount,
+                coupon_code=coupon_code or None,
+            )
+            _send_vendor_order_emails(
+                db,
+                order_id,
+                customer_name,
+                customer_phone,
+                delivery_area,
+                delivery_city,
+                verified_items,
+                final_total,
+                delivery_address=delivery_address,
+                notes=notes,
+            )
+            whatsapp_notified = _dispatch_order_whatsapp_notification(db, order_id, event_type="placed")
 
         resp_payload = {
             "message": (
-                f"Order placed successfully with Cash on Delivery! Acknowledgement email sent to {customer_email}."
-                if confirmation_email_sent
-                else "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival."
+                f"Order {order_id} created! Please complete UPI payment of ₹{final_total:.2f} and submit your UTR & screenshot."
+                if is_upi
+                else (
+                    f"Order placed successfully with Cash on Delivery! Acknowledgement email sent to {customer_email}."
+                    if confirmation_email_sent
+                    else "Order placed successfully with Cash on Delivery! Keep cash ready upon arrival."
+                )
             ),
             "order_id": order_id,
             "payment_method": payment_method,
             "payment_status": initial_payment_status,
+            "vendor_release_status": release_status,
+            "is_multi_vendor": bool(is_multi_vendor),
+            "vendor_orders": created_vendor_orders,
+            "upi_payment": upi_payment_info,
             "subtotal_amount": subtotal_amount,
             "discount_amount": discount_amount,
             "coupon_code": coupon_code or None,
@@ -3763,22 +4089,58 @@ def handle_orders():
 
     if user["role"] == "admin":
         rows = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        orders_list = _hydrate_orders_with_payments(db, rows, include_qr=True)
+        return jsonify(orders_list)
     elif user["role"] == "vendor" and user.get("vendor"):
         v_id = user["vendor"]["id"]
-        all_orders = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
-        rows = []
-        for o in all_orders:
+        vo_rows = db.execute(
+            "SELECT * FROM vendor_orders WHERE vendor_id = ? AND release_status = 'released' ORDER BY created_at DESC",
+            (v_id,),
+        ).fetchall()
+        vo_by_order = {}
+        for vo in vo_rows:
+            vo_dict = dict(vo)
             try:
-                items = json.loads(o["items_json"])
+                vo_dict["items"] = json.loads(vo_dict.get("items_json") or "[]")
             except Exception:
-                items = []
-            if any(i.get("vendor_id") == v_id for i in items):
-                rows.append(o)
+                vo_dict["items"] = []
+            vo_by_order[vo_dict["main_order_id"]] = vo_dict
+
+        all_orders = db.execute("SELECT * FROM orders ORDER BY created_at DESC").fetchall()
+        scoped_orders = []
+        for o in all_orders:
+            o_dict = dict(o)
+            oid = o_dict["id"]
+            if oid in vo_by_order:
+                vo = vo_by_order[oid]
+                o_dict["items"] = vo["items"]
+                o_dict["vendor_sub_order"] = vo
+                o_dict["vendor_orders"] = [vo]
+                o_dict["vendor_subtotal"] = vo["subtotal_amount"]
+                o_dict["vendor_net_payable"] = vo["net_payable_amount"]
+                o_dict["vendor_order_status"] = vo["order_status"]
+                scoped_orders.append(o_dict)
+            else:
+                # Legacy fallback only for already-released / COD orders without vendor_orders rows
+                has_any_vo = db.execute("SELECT 1 FROM vendor_orders WHERE main_order_id = ? LIMIT 1", (oid,)).fetchone()
+                if has_any_vo:
+                    continue
+                if o_dict.get("vendor_release_status") == "unreleased":
+                    continue
+                try:
+                    items = json.loads(o_dict.get("items_json") or "[]")
+                except Exception:
+                    items = []
+                vendor_items = [i for i in items if i.get("vendor_id") == v_id]
+                if vendor_items:
+                    o_dict["items"] = vendor_items
+                    o_dict["vendor_orders"] = []
+                    scoped_orders.append(o_dict)
+        return jsonify(scoped_orders)
     else:
         rows = db.execute("SELECT * FROM orders WHERE customer_id = ? OR customer_email = ? ORDER BY created_at DESC", (user["uid"], user["email"])).fetchall()
-
-    orders_list = _hydrate_orders_with_payments(db, rows, include_qr=False)
-    return jsonify(orders_list)
+        orders_list = _hydrate_orders_with_payments(db, rows, include_qr=True)
+        return jsonify(orders_list)
 
 
 def _hydrate_orders_with_payments(db, rows, include_qr=False):
@@ -3786,9 +4148,47 @@ def _hydrate_orders_with_payments(db, rows, include_qr=False):
     for r in rows:
         o = dict(r)
         try:
-            o["items"] = json.loads(o["items_json"])
+            o["items"] = json.loads(o.get("items_json") or "[]")
         except Exception:
             o["items"] = []
+
+        vo_rows = db.execute(
+            "SELECT * FROM vendor_orders WHERE main_order_id = ? ORDER BY id ASC",
+            (o["id"],),
+        ).fetchall()
+        v_orders = []
+        for vo in vo_rows:
+            vod = dict(vo)
+            try:
+                vod["items"] = json.loads(vod.get("items_json") or "[]")
+            except Exception:
+                vod["items"] = []
+            v_orders.append(vod)
+        o["vendor_orders"] = v_orders
+
+        pay_row = db.execute(
+            "SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1",
+            (o["id"],),
+        ).fetchone()
+        if pay_row:
+            pay_dict = dict(pay_row)
+            o["payment"] = pay_dict
+            if include_qr and o.get("payment_method") == "Online Payment (UPI)":
+                o["upi_payment"] = {
+                    "upi_id": pay_dict.get("upi_id"),
+                    "upi_link": pay_dict.get("upi_link"),
+                    "qr_url": pay_dict.get("qr_url"),
+                    "amount": pay_dict.get("amount"),
+                    "order_id": o["id"],
+                }
+        elif include_qr and o.get("payment_method") == "Online Payment (UPI)":
+            upi_cfg = _get_marketplace_upi_config(db)
+            o["upi_payment"] = _build_upi_payment_info(
+                upi_cfg["upi_id"],
+                upi_cfg["payee_name"],
+                o.get("total_amount", 0),
+                o["id"],
+            )
         orders_list.append(o)
     return orders_list
 
@@ -3831,7 +4231,7 @@ def customer_orders():
             rows = []
     elif phone:
         # Allow searching by phone (normalized) or Order ID in the lookup box
-        if phone.upper().startswith(("COD-", "ORD-")):
+        if phone.upper().startswith(("COD-", "ORD-", "UPI-")):
             rows = db.execute("SELECT * FROM orders WHERE upper(id) = ? ORDER BY created_at DESC", (phone.upper(),)).fetchall()
         else:
             digits = re.sub(r"\D", "", phone)
@@ -3850,7 +4250,558 @@ def customer_orders():
     else:
         return jsonify([])
 
-    return jsonify(_hydrate_orders_with_payments(db, rows, include_qr=False))
+    return jsonify(_hydrate_orders_with_payments(db, rows, include_qr=True))
+
+
+@app.route("/api/payments/submit", methods=["POST"])
+def submit_upi_payment_proof():
+    """Customer submits UTR and payment screenshot for an Online Payment (UPI) order."""
+    user = get_current_user_from_request()
+    if not user:
+        return jsonify({"error": "Please sign in to submit payment proof."}), 401
+
+    data = request.get_json(silent=True) or {}
+    order_id = (data.get("order_id") or "").strip()
+    utr_number = re.sub(r"\s+", "", (data.get("utr_number") or data.get("utr") or "").strip())
+    screenshot_url = (data.get("screenshot_url") or data.get("screenshot") or "").strip()
+
+    if not order_id:
+        return jsonify({"error": "Order ID is required."}), 400
+    if not utr_number or len(utr_number) < 6 or not re.match(r"^[A-Za-z0-9_-]{6,40}$", utr_number):
+        return jsonify({"error": "Please enter a valid UTR / UPI Transaction Reference ID (6-40 alphanumeric characters)."}), 400
+    if not screenshot_url:
+        return jsonify({"error": "Please upload your UPI payment screenshot."}), 400
+
+    db = get_db()
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if not order_row:
+        return jsonify({"error": "Order not found."}), 404
+
+    is_owner = (
+        (order_row["customer_id"] and order_row["customer_id"] == user["uid"])
+        or (order_row["customer_email"] and order_row["customer_email"].strip().lower() == (user.get("email") or "").strip().lower())
+    )
+    if user["role"] != "admin" and not is_owner:
+        return jsonify({"error": "Forbidden: You can only submit payment proof for your own orders."}), 403
+    if order_row["payment_method"] != "Online Payment (UPI)":
+        return jsonify({"error": "This order is not an Online Payment (UPI) order."}), 400
+    if order_row["order_status"] == "Cancelled":
+        return jsonify({"error": "Cancelled orders cannot accept payment proof."}), 400
+    if int(order_row["payment_verified"] or 0) == 1:
+        return jsonify({"error": "Payment for this order is already verified."}), 400
+
+    existing_pay = db.execute(
+        "SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1",
+        (order_id,),
+    ).fetchone()
+    if existing_pay:
+        pay_id = existing_pay["id"]
+        db.execute("""
+            UPDATE payments
+            SET utr_number = ?,
+                screenshot_url = ?,
+                status = 'pending_verification',
+                rejection_reason = NULL,
+                submitted_at = datetime('now'),
+                updated_at = datetime('now')
+            WHERE id = ?
+        """, (utr_number, screenshot_url, pay_id))
+    else:
+        upi_cfg = _get_marketplace_upi_config(db)
+        upi_info = _build_upi_payment_info(upi_cfg["upi_id"], upi_cfg["payee_name"], order_row["total_amount"], order_id)
+        pay_id = "PAY-" + str(uuid.uuid4())[:8].upper()
+        db.execute("""
+            INSERT INTO payments (
+                id, order_id, customer_id, customer_email, amount,
+                upi_id, upi_link, qr_url, utr_number, screenshot_url,
+                status, submitted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_verification', datetime('now'))
+        """, (
+            pay_id, order_id, order_row["customer_id"], order_row["customer_email"],
+            order_row["total_amount"], upi_info["upi_id"], upi_info["upi_link"],
+            upi_info["qr_url"], utr_number, screenshot_url
+        ))
+
+    db.execute(
+        "UPDATE orders SET payment_status = 'PENDING VERIFICATION', updated_at = datetime('now') WHERE id = ?",
+        (order_id,),
+    )
+    _create_notification(
+        db,
+        "admin",
+        f"Payment Proof Submitted: {order_id}",
+        f"{order_row['customer_name']} submitted UTR {utr_number} for ₹{float(order_row['total_amount'] or 0):.2f}. Verify before releasing vendor orders.",
+        category="payment",
+        order_id=order_id,
+        link="/admin.html#payments",
+    )
+    _create_notification(
+        db,
+        "customer",
+        f"Payment Proof Received: {order_id}",
+        f"UTR {utr_number} submitted. Status: PENDING VERIFICATION by Admin.",
+        category="payment",
+        recipient_id=order_row["customer_id"],
+        recipient_email=order_row["customer_email"],
+        order_id=order_id,
+        link="/#orders",
+    )
+    db.commit()
+
+    pay_row = db.execute("SELECT * FROM payments WHERE id = ?", (pay_id,)).fetchone()
+    return jsonify({
+        "message": "Payment proof submitted! Status is PENDING VERIFICATION until Admin verifies the credited transaction.",
+        "order_id": order_id,
+        "payment_status": "PENDING VERIFICATION",
+        "payment": dict(pay_row) if pay_row else None,
+    })
+
+
+@app.route("/api/admin/payments", methods=["GET"])
+def admin_list_payments():
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    db = get_db()
+    status_filter = (request.args.get("status") or "").strip().lower()
+    if status_filter and status_filter != "all":
+        rows = db.execute("""
+            SELECT p.*, o.customer_name, o.customer_phone, o.delivery_address, o.delivery_area,
+                   o.delivery_city, o.order_status, o.payment_status as order_payment_status,
+                   o.vendor_release_status, o.is_multi_vendor, o.total_amount as order_total_amount
+            FROM payments p
+            JOIN orders o ON p.order_id = o.id
+            WHERE lower(p.status) = ?
+            ORDER BY COALESCE(p.submitted_at, p.created_at) DESC
+        """, (status_filter,)).fetchall()
+    else:
+        rows = db.execute("""
+            SELECT p.*, o.customer_name, o.customer_phone, o.delivery_address, o.delivery_area,
+                   o.delivery_city, o.order_status, o.payment_status as order_payment_status,
+                   o.vendor_release_status, o.is_multi_vendor, o.total_amount as order_total_amount
+            FROM payments p
+            JOIN orders o ON p.order_id = o.id
+            ORDER BY COALESCE(p.submitted_at, p.created_at) DESC
+        """).fetchall()
+
+    results = []
+    for r in rows:
+        item = dict(r)
+        vo_rows = db.execute(
+            "SELECT * FROM vendor_orders WHERE main_order_id = ? ORDER BY id ASC",
+            (item["order_id"],),
+        ).fetchall()
+        v_orders = []
+        for vo in vo_rows:
+            vod = dict(vo)
+            try:
+                vod["items"] = json.loads(vod.get("items_json") or "[]")
+            except Exception:
+                vod["items"] = []
+            v_orders.append(vod)
+        item["vendor_orders"] = v_orders
+        results.append(item)
+    return jsonify(results)
+
+
+@app.route("/api/admin/payments/<id>/verify", methods=["POST"])
+def admin_verify_payment(id):
+    """Admin verifies credited UPI payment, releases individual vendor_orders, and creates Pending settlements."""
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    db = get_db()
+    pay_row = db.execute("SELECT * FROM payments WHERE id = ? OR order_id = ? ORDER BY created_at DESC LIMIT 1", (id, id)).fetchone()
+    if not pay_row:
+        return jsonify({"error": "Payment record not found."}), 404
+    if pay_row["status"] == "verified":
+        return jsonify({"message": "Payment is already verified.", "order_id": pay_row["order_id"]})
+
+    order_id = pay_row["order_id"]
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if not order_row:
+        return jsonify({"error": "Linked order not found."}), 404
+
+    db.execute("""
+        UPDATE payments
+        SET status = 'verified',
+            rejection_reason = NULL,
+            verified_by = ?,
+            verified_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (user["email"], pay_row["id"]))
+
+    db.execute("""
+        UPDATE orders
+        SET payment_verified = 1,
+            payment_status = 'Verified (Paid via UPI)',
+            vendor_release_status = 'released',
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (order_id,))
+
+    db.execute("""
+        UPDATE vendor_orders
+        SET release_status = 'released',
+            released_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE main_order_id = ?
+    """, (order_id,))
+
+    # Create Pending vendor_settlements entries for each released vendor_order
+    upi_cfg = _get_marketplace_upi_config(db)
+    vo_rows = db.execute(
+        "SELECT * FROM vendor_orders WHERE main_order_id = ? ORDER BY id ASC",
+        (order_id,),
+    ).fetchall()
+    released_vendors = []
+    for vo in vo_rows:
+        vid = vo["vendor_id"]
+        v_upi = upi_cfg["upi_id"]
+        if vid:
+            v_row = db.execute("SELECT upi_id FROM vendors WHERE id = ?", (vid,)).fetchone()
+            if v_row and v_row["upi_id"]:
+                v_upi = v_row["upi_id"]
+        existing_stl = db.execute(
+            "SELECT id FROM vendor_settlements WHERE vendor_order_id = ?",
+            (vo["id"],),
+        ).fetchone()
+        if not existing_stl and vid:
+            stl_id = "STL-" + str(uuid.uuid4())[:8].upper()
+            db.execute("""
+                INSERT INTO vendor_settlements (
+                    id, vendor_id, vendor_name, vendor_upi_id,
+                    main_order_id, vendor_order_id, amount, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending')
+            """, (
+                stl_id, vid, vo["vendor_name"], v_upi,
+                order_id, vo["id"], float(vo["net_payable_amount"] or 0)
+            ))
+
+        # Scoped notification: Vendor A only receives Vendor A's order!
+        if vid:
+            _create_notification(
+                db,
+                "vendor",
+                f"Verified Order Released: {order_id}",
+                f"Payment verified! Your shop's sub-order ({vo['id']}) for ₹{float(vo['net_payable_amount'] or 0):.2f} is now released for fulfillment.",
+                category="order",
+                recipient_id=vid,
+                order_id=order_id,
+                link="/admin.html#orders",
+            )
+            released_vendors.append(vo["vendor_name"])
+
+    _create_notification(
+        db,
+        "customer",
+        f"Payment Verified: {order_id}",
+        f"Your UPI payment of ₹{float(order_row['total_amount'] or 0):.2f} is verified! Vendor order(s) released.",
+        category="payment",
+        recipient_id=order_row["customer_id"],
+        recipient_email=order_row["customer_email"],
+        order_id=order_id,
+        link="/#orders",
+    )
+    _notify_delivery_partners(
+        db,
+        f"New Prepaid UPI Delivery Job: {order_id}",
+        f"Drop: {order_row['delivery_area'] or order_row['delivery_address']}, {order_row['delivery_city'] or 'Moodbidri'} · Prepaid UPI (Collect ₹0).",
+        category="delivery",
+        order_id=order_id,
+    )
+    db.commit()
+
+    # Send order confirmation & vendor emails asynchronously/non-blocking
+    try:
+        items = json.loads(order_row["items_json"] or "[]")
+    except Exception:
+        items = []
+    _send_order_confirmation_email(
+        order_row["customer_email"],
+        order_id,
+        order_row["customer_name"],
+        order_row["customer_phone"],
+        order_row["delivery_address"],
+        order_row["delivery_area"],
+        order_row["delivery_city"],
+        items,
+        order_row["total_amount"],
+        subtotal_amount=order_row["subtotal_amount"],
+        discount_amount=order_row["discount_amount"],
+        coupon_code=order_row["coupon_code"],
+    )
+    _send_vendor_order_emails(
+        db,
+        order_id,
+        order_row["customer_name"],
+        order_row["customer_phone"],
+        order_row["delivery_area"],
+        order_row["delivery_city"],
+        items,
+        order_row["total_amount"],
+        delivery_address=order_row["delivery_address"],
+        notes=order_row["notes"],
+    )
+
+    return jsonify({
+        "message": f"Payment verified for {order_id}. Released {len(vo_rows)} vendor sub-order(s) and created Pending settlements.",
+        "order_id": order_id,
+        "released_vendor_count": len(vo_rows),
+        "released_vendors": released_vendors,
+    })
+
+
+@app.route("/api/admin/payments/<id>/reject", methods=["POST"])
+def admin_reject_payment(id):
+    """Admin rejects payment proof, keeping vendor_orders unreleased and storing rejection_reason."""
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    data = request.get_json(silent=True) or {}
+    reason = (data.get("rejection_reason") or data.get("reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "Please provide a rejection reason for the customer."}), 400
+
+    db = get_db()
+    pay_row = db.execute("SELECT * FROM payments WHERE id = ? OR order_id = ? ORDER BY created_at DESC LIMIT 1", (id, id)).fetchone()
+    if not pay_row:
+        return jsonify({"error": "Payment record not found."}), 404
+
+    order_id = pay_row["order_id"]
+    order_row = db.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+
+    db.execute("""
+        UPDATE payments
+        SET status = 'rejected',
+            rejection_reason = ?,
+            verified_by = ?,
+            verified_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (reason, user["email"], pay_row["id"]))
+
+    db.execute("""
+        UPDATE orders
+        SET payment_verified = 0,
+            payment_status = 'Rejected - Re-upload Proof',
+            vendor_release_status = 'unreleased',
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (order_id,))
+
+    db.execute(
+        "UPDATE vendor_orders SET release_status = 'unreleased', updated_at = datetime('now') WHERE main_order_id = ?",
+        (order_id,),
+    )
+
+    if order_row:
+        _create_notification(
+            db,
+            "customer",
+            f"Payment Proof Rejected: {order_id}",
+            f"Reason: {reason}. Please re-submit a valid UTR and screenshot in My Orders.",
+            category="payment",
+            recipient_id=order_row["customer_id"],
+            recipient_email=order_row["customer_email"],
+            order_id=order_id,
+            link="/#orders",
+        )
+    db.commit()
+    return jsonify({
+        "message": f"Payment rejected for {order_id}. Vendor orders remain unreleased.",
+        "order_id": order_id,
+        "rejection_reason": reason,
+    })
+
+
+@app.route("/api/vendor-orders/<id>/status", methods=["PUT"])
+def update_vendor_order_status(id):
+    """Allow vendor (owner of released sub-order) or admin to update sub-order fulfillment status."""
+    user = get_current_user_from_request()
+    if not user or user["role"] not in ("admin", "vendor"):
+        return jsonify({"error": "Unauthorized"}), 403
+
+    db = get_db()
+    vo_row = db.execute("SELECT * FROM vendor_orders WHERE id = ?", (id,)).fetchone()
+    if not vo_row:
+        return jsonify({"error": "Vendor sub-order not found."}), 404
+    if vo_row["release_status"] != "released":
+        return jsonify({"error": "This vendor sub-order is unreleased until payment is verified."}), 400
+    if user["role"] == "vendor":
+        v = user.get("vendor")
+        if not v or v["id"] != vo_row["vendor_id"]:
+            return jsonify({"error": "Forbidden: You can only update your own shop's sub-orders."}), 403
+
+    data = request.get_json(silent=True) or {}
+    new_status = (data.get("order_status") or data.get("status") or "").strip()
+    allowed = ("Pending", "Confirmed", "Packed", "Out for Delivery", "Delivered")
+    if new_status not in allowed:
+        return jsonify({"error": f"Invalid status. Allowed: {', '.join(allowed)}"}), 400
+
+    db.execute(
+        "UPDATE vendor_orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?",
+        (new_status, id),
+    )
+
+    # Sync main order status if single vendor or all vendor_orders reached the same/delivered state
+    siblings = db.execute(
+        "SELECT order_status FROM vendor_orders WHERE main_order_id = ?",
+        (vo_row["main_order_id"],),
+    ).fetchall()
+    statuses = [s["order_status"] for s in siblings]
+    if statuses and all(s == "Delivered" for s in statuses):
+        db.execute(
+            "UPDATE orders SET order_status = 'Delivered', updated_at = datetime('now') WHERE id = ?",
+            (vo_row["main_order_id"],),
+        )
+    elif len(statuses) == 1:
+        db.execute(
+            "UPDATE orders SET order_status = ?, updated_at = datetime('now') WHERE id = ?",
+            (new_status, vo_row["main_order_id"]),
+        )
+    db.commit()
+    return jsonify({"message": f"Sub-order {id} updated to {new_status}", "order_status": new_status})
+
+
+@app.route("/api/admin/settlements", methods=["GET"])
+def admin_list_settlements():
+    """Admin view of vendor-wise payable summary and settlement history."""
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    db = get_db()
+    rows = db.execute("""
+        SELECT s.*, o.customer_name, o.payment_method, o.total_amount as order_total_amount,
+               v.upi_id as current_vendor_upi_id
+        FROM vendor_settlements s
+        LEFT JOIN orders o ON s.main_order_id = o.id
+        LEFT JOIN vendors v ON s.vendor_id = v.id
+        ORDER BY CASE WHEN s.status = 'Pending' THEN 0 ELSE 1 END, s.created_at DESC
+    """).fetchall()
+
+    settlements = []
+    summary_map = {}
+    upi_cfg = _get_marketplace_upi_config(db)
+    for r in rows:
+        item = dict(r)
+        effective_upi = item.get("current_vendor_upi_id") or item.get("vendor_upi_id") or upi_cfg["upi_id"]
+        item["vendor_upi_id"] = effective_upi
+        settlements.append(item)
+
+        vid = item["vendor_id"]
+        if vid not in summary_map:
+            summary_map[vid] = {
+                "vendor_id": vid,
+                "vendor_name": item["vendor_name"],
+                "upi_id": effective_upi,
+                "pending_amount": 0.0,
+                "paid_amount": 0.0,
+                "pending_count": 0,
+                "paid_count": 0,
+                "total_amount": 0.0,
+            }
+        amt = float(item.get("amount") or 0)
+        summary_map[vid]["total_amount"] = round(summary_map[vid]["total_amount"] + amt, 2)
+        if item["status"] == "Paid":
+            summary_map[vid]["paid_amount"] = round(summary_map[vid]["paid_amount"] + amt, 2)
+            summary_map[vid]["paid_count"] += 1
+        else:
+            summary_map[vid]["pending_amount"] = round(summary_map[vid]["pending_amount"] + amt, 2)
+            summary_map[vid]["pending_count"] += 1
+
+    return jsonify({
+        "vendor_summary": list(summary_map.values()),
+        "settlements": settlements,
+    })
+
+
+@app.route("/api/vendor/settlements", methods=["GET"])
+def vendor_list_settlements():
+    """Vendor view of their own settlement payouts and pending amounts."""
+    user = get_current_user_from_request()
+    if not user or user["role"] not in ("vendor", "admin"):
+        return jsonify({"error": "Unauthorized"}), 403
+    v = user.get("vendor")
+    if user["role"] == "vendor" and not v:
+        return jsonify({"error": "Vendor shop not linked."}), 404
+
+    db = get_db()
+    target_vid = request.args.get("vendor_id") if user["role"] == "admin" else v["id"]
+    rows = db.execute("""
+        SELECT s.*, o.customer_name, o.total_amount as order_total_amount
+        FROM vendor_settlements s
+        LEFT JOIN orders o ON s.main_order_id = o.id
+        WHERE s.vendor_id = ?
+        ORDER BY CASE WHEN s.status = 'Pending' THEN 0 ELSE 1 END, s.created_at DESC
+    """, (target_vid,)).fetchall()
+    settlements = [dict(r) for r in rows]
+    pending_amt = round(sum(float(s["amount"] or 0) for s in settlements if s["status"] != "Paid"), 2)
+    paid_amt = round(sum(float(s["amount"] or 0) for s in settlements if s["status"] == "Paid"), 2)
+    return jsonify({
+        "vendor_id": target_vid,
+        "pending_amount": pending_amt,
+        "paid_amount": paid_amt,
+        "settlements": settlements,
+    })
+
+
+@app.route("/api/admin/settlements/<id>/mark-paid", methods=["POST"])
+def admin_mark_settlement_paid(id):
+    """Admin manually transfers payout and records transaction reference before marking Paid."""
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    data = request.get_json(silent=True) or {}
+    payout_reference = (data.get("payout_reference") or data.get("transaction_reference") or "").strip()
+    payout_method = (data.get("payout_method") or "UPI / Bank Transfer").strip()
+    notes = (data.get("notes") or "").strip()
+
+    if not payout_reference or len(payout_reference) < 4:
+        return jsonify({"error": "Please enter the actual bank/UPI transaction reference before marking as Paid."}), 400
+
+    db = get_db()
+    stl_row = db.execute("SELECT * FROM vendor_settlements WHERE id = ?", (id,)).fetchone()
+    if not stl_row:
+        return jsonify({"error": "Settlement record not found."}), 404
+    if stl_row["status"] == "Paid":
+        return jsonify({"error": "This settlement is already marked as Paid."}), 400
+
+    db.execute("""
+        UPDATE vendor_settlements
+        SET status = 'Paid',
+            payout_reference = ?,
+            payout_method = ?,
+            notes = ?,
+            paid_by = ?,
+            paid_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE id = ?
+    """, (payout_reference, payout_method, notes or None, user["email"], id))
+
+    _create_notification(
+        db,
+        "vendor",
+        f"Settlement Paid: ₹{float(stl_row['amount'] or 0):.2f}",
+        f"Admin settled ₹{float(stl_row['amount'] or 0):.2f} for Order {stl_row['main_order_id']} (Ref: {payout_reference}).",
+        category="settlement",
+        recipient_id=stl_row["vendor_id"],
+        order_id=stl_row["main_order_id"],
+        link="/admin.html#settlements",
+    )
+    db.commit()
+
+    updated = db.execute("SELECT * FROM vendor_settlements WHERE id = ?", (id,)).fetchone()
+    return jsonify({
+        "message": f"Settlement {id} marked as Paid (Ref: {payout_reference}).",
+        "settlement": dict(updated) if updated else None,
+    })
 
 
 @app.route("/api/orders/<id>/cancel", methods=["POST"])

@@ -113,6 +113,8 @@ function configurePortalRoleUI() {
     tabRequests?.classList.add('hidden');
     tabCategories?.classList.add('hidden');
     $('tabRiderrequestsBtn')?.classList.add('hidden');
+    $('tabPaymentsBtn')?.classList.add('hidden');
+    $('tabSettlementsBtn')?.classList.add('hidden');
     $('tabCouponsBtn')?.classList.add('hidden');
     $('tabGeofenceBtn')?.classList.add('hidden');
     tabMyShop?.classList.remove('hidden');
@@ -126,24 +128,27 @@ function configurePortalRoleUI() {
     $('myShopPhoneInput').value = currentVendorShop.phone || '';
     $('myShopCityInput').value = currentVendorShop.city || '';
     $('myShopAddressInput').value = currentVendorShop.address || '';
+    if ($('myShopUpiInput')) $('myShopUpiInput').value = currentVendorShop.upi_id || '';
     $('myShopDescInput').value = currentVendorShop.description || '';
   } else {
     // PLATFORM ADMINISTRATOR VIEW
     portalTitle.textContent = 'Max Market';
-    portalSub.textContent = 'Admin Control Center · Catalog, Vendors & COD Orders';
+    portalSub.textContent = 'Admin Control Center · Catalog, Vendors & Orders';
     rolePill.textContent = '⚙️ Administrator';
     rolePill.style.background = '#e0f2fe';
     rolePill.style.color = '#0369a1';
 
     $('catalogHeading').textContent = 'Product Catalog';
-    $('catalogSub').textContent = 'Manage marketplace products available for Cash on Delivery.';
-    $('ordersHeading').textContent = 'Marketplace Orders (Cash on Delivery)';
-    $('ordersSub').textContent = 'Track and fulfill Cash on Delivery orders across Moodbidri & Mangaluru.';
+    $('catalogSub').textContent = 'Manage marketplace products available for COD & UPI.';
+    $('ordersHeading').textContent = 'Marketplace Orders (COD & UPI)';
+    $('ordersSub').textContent = 'Track and fulfill COD & verified UPI orders across Moodbidri & Mangaluru.';
 
     tabVendors?.classList.remove('hidden');
     tabRequests?.classList.remove('hidden');
     tabCategories?.classList.remove('hidden');
     $('tabRiderrequestsBtn')?.classList.remove('hidden');
+    $('tabPaymentsBtn')?.classList.remove('hidden');
+    $('tabSettlementsBtn')?.classList.remove('hidden');
     $('tabCouponsBtn')?.classList.remove('hidden');
     $('tabGeofenceBtn')?.classList.remove('hidden');
     tabMyShop?.classList.add('hidden');
@@ -266,10 +271,11 @@ async function loadAll() {
       renderProducts();
       renderOrders();
       renderOrdersAnalytics();
+      renderVendorMySettlements(myShopData.settlements || []);
     } else {
       vendorRequestsError = '';
       riderRequestsError = '';
-      const [c, v, p, r, o, rr, analyticsRes] = await Promise.all([
+      const [c, v, p, r, o, rr, analyticsRes, payRes] = await Promise.all([
         window.mmApiFetch('/categories').catch(() => []),
         window.mmApiFetch('/vendors').catch(() => []),
         window.mmApiFetch('/products').catch(() => []),
@@ -282,7 +288,8 @@ async function loadAll() {
           riderRequestsError = err?.message || 'Unable to load delivery partner requests.';
           return [];
         }),
-        window.mmApiFetch('/orders/analytics').catch(() => null)
+        window.mmApiFetch('/orders/analytics').catch(() => null),
+        window.mmApiFetch('/admin/payments').catch(() => [])
       ]);
       _lastLoadAllAt = Date.now();
 
@@ -297,6 +304,7 @@ async function loadAll() {
       const pendingRequests = vendorRequests.filter(x => x.status === 'pending').length;
       const pendingRiderReqs = riderRequests.filter(x => x.status === 'pending').length;
       const pendingOrders = orders.filter(x => x.order_status === 'Pending').length;
+      const pendingPayments = (payRes || []).filter(x => x.status === 'pending_verification').length;
 
       $('productCount').textContent = products.length;
       $('vendorCount').textContent = vendors.length;
@@ -307,6 +315,7 @@ async function loadAll() {
       $('tabReqBadge').textContent = pendingRequests;
       if ($('tabRiderReqBadge')) $('tabRiderReqBadge').textContent = pendingRiderReqs;
       $('tabOrderBadge').textContent = pendingOrders;
+      if ($('tabPaymentsBadge')) $('tabPaymentsBadge').textContent = pendingPayments;
 
       renderSelects();
       renderProducts();
@@ -316,6 +325,8 @@ async function loadAll() {
       renderOrders();
       renderOrdersAnalytics();
       renderCategoriesList();
+      if (currentTab === 'payments') loadAdminPayments();
+      if (currentTab === 'settlements') loadAdminSettlements();
     }
     adminNotifController?.refresh();
   } catch (err) {
@@ -327,7 +338,7 @@ async function loadAll() {
 // --- Tab Switching ---
 window.switchTab = function (tab, skipRefresh = false) {
   currentTab = tab;
-  ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'myshop', 'categories', 'coupons', 'geofence'].forEach(t => {
+  ['catalog', 'vendors', 'requests', 'riderrequests', 'orders', 'payments', 'settlements', 'myshop', 'categories', 'coupons', 'geofence'].forEach(t => {
     const btn = $(`tab${t.charAt(0).toUpperCase() + t.slice(1)}Btn`);
     const sec = $(`${t}Section`);
     if (btn) btn.classList.toggle('active', t === tab);
@@ -338,6 +349,10 @@ window.switchTab = function (tab, skipRefresh = false) {
     loadDeliveryGeofenceSettings();
   } else if (tab === 'coupons') {
     loadCouponsAdmin();
+  } else if (tab === 'payments') {
+    loadAdminPayments();
+  } else if (tab === 'settlements') {
+    loadAdminSettlements();
   } else if (!skipRefresh && ['requests', 'riderrequests', 'orders', 'vendors', 'catalog'].includes(tab)) {
     if (Date.now() - _lastLoadAllAt > 1500) {
       loadAll();
@@ -349,7 +364,7 @@ window.switchTab = function (tab, skipRefresh = false) {
 };
 
 function showPage(page) {
-  ['catalogSection', 'vendorsSection', 'requestsSection', 'riderrequestsSection', 'ordersSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
+  ['catalogSection', 'vendorsSection', 'requestsSection', 'riderrequestsSection', 'ordersSection', 'paymentsSection', 'settlementsSection', 'myshopSection', 'categoriesSection', 'couponsSection', 'geofenceSection', 'vendorFormPage', 'productFormPage'].forEach(id => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
@@ -429,6 +444,7 @@ function renderVendorRequests() {
           <div><b>Phone:</b> ${escapeHtml(req.phone)}</div>
           <div><b>City:</b> ${escapeHtml(req.city || 'Not provided')}</div>
           <div><b>Address:</b> ${escapeHtml(req.address || 'Not provided')}</div>
+          <div><b>Shop UPI ID:</b> ${escapeHtml(req.upi_id || 'Admin UPI fallback')}</div>
           <div><b>Request ID:</b> ${escapeHtml(req.id)}</div>
         </div>
 
@@ -668,10 +684,11 @@ function renderOrders() {
 
         <div class="row" style="border-top:1px dashed #cbd5e1;padding-top:8px;">
           <div>
-            <span style="font-size:12px;font-weight:700;color:#0f172a;">💵 Cash on Delivery (COD)</span>
+            <span style="font-size:12px;font-weight:700;color:#0f172a;">${(o.payment_method || '').includes('UPI') ? '📱 Online Payment (UPI)' : '💵 Cash on Delivery (COD)'}</span>
             <span class="pay-badge ${paymentBadgeClass(o.payment_status)}" style="margin-left:6px;">${escapeHtml(o.payment_status || 'Pending')}</span>
+            ${o.vendor_release_status === 'unreleased' ? '<span style="margin-left:6px;background:#fef2f2;color:#b91c1c;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">🔒 Held until Payment Verified</span>' : ''}
           </div>
-          <span style="font-size:16px;font-weight:800;color:#0b3d91;">Total to Collect: ${money(o.vendor_subtotal || o.total_amount)}</span>
+          <span style="font-size:16px;font-weight:800;color:#0b3d91;">${isVendorView ? 'Shop Share' : ((o.payment_method || '').includes('UPI') ? 'Order Total' : 'Total to Collect')}: ${money(o.vendor_net_payable ?? o.vendor_subtotal ?? o.total_amount)}</span>
         </div>
       </div>
     `;
@@ -1007,6 +1024,7 @@ $('saveMyShopBtn').onclick = async () => {
         phone: $('myShopPhoneInput').value.trim(),
         city: $('myShopCityInput').value.trim(),
         address: $('myShopAddressInput').value.trim(),
+        upi_id: $('myShopUpiInput') ? $('myShopUpiInput').value.trim() : undefined,
         description: $('myShopDescInput').value.trim(),
         logo_url
       }
@@ -1037,6 +1055,7 @@ function renderVendors() {
         <div class="vendor-card-body">
           <h3>${escapeHtml(v.name)}</h3>
           <p class="muted">${escapeHtml(v.city || '')}</p>
+          <p class="muted" style="font-size:11px;margin:2px 0;">UPI: <b>${escapeHtml(v.upi_id || 'Admin UPI')}</b></p>
           <span>${count} product${count === 1 ? '' : 's'}</span>
           <div class="card-actions" onclick="event.stopPropagation()">
             <button class="small" onclick="editVendor('${v.id}')">Edit</button>
@@ -1073,6 +1092,7 @@ if ($('addVendorBtn')) {
       email: $('vendorEmail').value.trim(),
       address: $('vendorAddress').value.trim(),
       city: $('vendorCity').value.trim(),
+      upi_id: $('vendorUpi') ? $('vendorUpi').value.trim() : '',
       description: $('vendorDescription').value.trim(),
       logo_url: logo_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=400&q=80',
       status: 'active'
@@ -1081,7 +1101,7 @@ if ($('addVendorBtn')) {
     try {
       await window.mmApiFetch('/vendors', { method: 'POST', body: payload });
       msg('vendorMsg', 'Vendor saved.', true);
-      ['vendorName', 'ownerName', 'vendorPhone', 'vendorEmail', 'vendorAddress', 'vendorCity', 'vendorDescription', 'vendorImage'].forEach(id => $(id).value = '');
+      ['vendorName', 'ownerName', 'vendorPhone', 'vendorEmail', 'vendorAddress', 'vendorCity', 'vendorUpi', 'vendorDescription', 'vendorImage'].forEach(id => { if ($(id)) $(id).value = ''; });
       await loadAll();
       showPage('home');
     } catch (err) {
@@ -1103,6 +1123,7 @@ window.previewVendor = id => {
         <p><b>Owner:</b> ${escapeHtml(v.owner_name || 'Not provided')}</p>
         <p><b>Phone:</b> ${escapeHtml(v.phone || 'Not provided')} · <b>Email:</b> ${escapeHtml(v.email || 'Not provided')}</p>
         <p><b>Location:</b> ${escapeHtml(v.address || '')}${v.city ? ', ' + escapeHtml(v.city) : ''}</p>
+        <p><b>Settlement UPI ID:</b> ${escapeHtml(v.upi_id || 'Admin UPI fallback')}</p>
       </div>
     </div>
     <p class="description" style="margin-top:14px;">${escapeHtml(v.description || '')}</p>
@@ -1137,6 +1158,7 @@ window.editVendor = id => {
       <input id="ev_email" value="${escapeAttr(v.email || '')}" placeholder="Email">
       <input id="ev_city" value="${escapeAttr(v.city || '')}" placeholder="City">
       <input id="ev_address" value="${escapeAttr(v.address || '')}" placeholder="Address">
+      <input id="ev_upi" value="${escapeAttr(v.upi_id || '')}" placeholder="Shop UPI ID (blank = Admin UPI)">
       <input id="ev_image" type="file" accept="image/*">
       <textarea id="ev_desc" placeholder="Description">${escapeHtml(v.description || '')}</textarea>
     </div>
@@ -1172,6 +1194,7 @@ window.saveVendor = async id => {
         email: $('ev_email').value.trim(),
         address: $('ev_address').value.trim(),
         city: $('ev_city').value.trim(),
+        upi_id: $('ev_upi') ? $('ev_upi').value.trim() : undefined,
         description: $('ev_desc').value.trim(),
         logo_url
       }
@@ -1547,6 +1570,252 @@ window.addEventListener('hashchange', () => {
   }
 });
 
+// --- Admin UPI Payment Verification & Vendor Settlements ---
+async function loadAdminPayments() {
+  const body = $('paymentsBody');
+  if (!body || isVendorView) return;
+  try {
+    const [cfg, list] = await Promise.all([
+      window.mmApiFetch('/admin/upi-settings').catch(() => null),
+      window.mmApiFetch(`/admin/payments?status=${encodeURIComponent($('paymentStatusFilter')?.value || 'all')}`)
+    ]);
+    if (cfg) {
+      if ($('adminMarketplaceUpiInput')) $('adminMarketplaceUpiInput').value = cfg.upi_id || '';
+      if ($('adminMarketplaceUpiNameInput')) $('adminMarketplaceUpiNameInput').value = cfg.payee_name || '';
+    }
+    const items = list || [];
+    if ($('tabPaymentsBadge')) {
+      const pendingCnt = items.filter(p => p.status === 'pending_verification').length;
+      if (($('paymentStatusFilter')?.value || 'all') === 'all' || pendingCnt > 0) {
+        $('tabPaymentsBadge').textContent = pendingCnt;
+      }
+    }
+    if (!items.length) {
+      body.innerHTML = '<div class="empty-state">No UPI payments match this filter.</div>';
+      return;
+    }
+    body.innerHTML = items.map(p => {
+      const statusColor = p.status === 'verified' ? '#166534' : (p.status === 'rejected' ? '#b91c1c' : (p.status === 'pending_verification' ? '#b45309' : '#475569'));
+      const statusBg = p.status === 'verified' ? '#dcfce7' : (p.status === 'rejected' ? '#fee2e2' : (p.status === 'pending_verification' ? '#fef3c7' : '#f1f5f9'));
+      const vos = p.vendor_orders || [];
+      const canReview = p.status !== 'verified';
+      return `
+        <div class="admin-order-card" style="margin-bottom:14px;">
+          <div class="row" style="margin-bottom:8px;">
+            <div>
+              <h3 style="margin:0;">Order: ${escapeHtml(p.order_id)} <span style="font-size:12px;color:#64748b;">(${escapeHtml(p.id)})</span></h3>
+              <span class="muted" style="font-size:12px;">Submitted: ${p.submitted_at ? escapeHtml(p.submitted_at) : 'Not yet submitted'}</span>
+            </div>
+            <span style="background:${statusBg};color:${statusColor};padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;text-transform:uppercase;">
+              ${escapeHtml((p.status || '').replace(/_/g, ' '))}
+            </span>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;background:#f8fafc;padding:12px;border-radius:8px;font-size:13px;margin-bottom:10px;">
+            <div>
+              <b>Customer:</b> ${escapeHtml(p.customer_name || '—')}<br>
+              <b>Email:</b> ${escapeHtml(p.customer_email || '—')}<br>
+              <b>Phone:</b> ${escapeHtml(p.customer_phone || '—')}
+            </div>
+            <div>
+              <b>Total Amount:</b> <span style="font-size:16px;font-weight:800;color:#0b3d91;">${money(p.amount)}</span><br>
+              <b>UTR / Ref:</b> <b>${escapeHtml(p.utr_number || 'Not submitted yet')}</b><br>
+              <b>Receiving UPI:</b> ${escapeHtml(p.upi_id || '—')}
+            </div>
+            <div>
+              <b>Payment Screenshot:</b><br>
+              ${p.screenshot_url
+                ? `<a href="${escapeAttr(p.screenshot_url)}" target="_blank" rel="noopener"><img src="${escapeAttr(p.screenshot_url)}" alt="Payment screenshot" style="max-height:90px;border-radius:6px;border:1px solid #cbd5e1;margin-top:4px;"></a>`
+                : '<span class="muted">No screenshot uploaded yet</span>'}
+            </div>
+          </div>
+
+          <div style="background:#fff;border:1px solid #edf2f7;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px;">
+            <b>Vendor-wise Order Breakdown (${vos.length} vendor${vos.length === 1 ? '' : 's'}):</b>
+            ${vos.map(vo => `
+              <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #f1f5f9;">
+                <span>🏪 <b>${escapeHtml(vo.vendor_name || 'Vendor')}</b> (${escapeHtml(vo.id)}) · Release: <b>${escapeHtml(vo.release_status)}</b></span>
+                <b>${money(vo.net_payable_amount ?? vo.subtotal_amount)}</b>
+              </div>
+            `).join('') || '<div class="muted">No vendor sub-orders</div>'}
+          </div>
+
+          ${p.rejection_reason ? `<div style="background:#fef2f2;color:#b91c1c;padding:8px 10px;border-radius:6px;font-size:12px;margin-bottom:8px;"><b>Rejection Reason:</b> ${escapeHtml(p.rejection_reason)}</div>` : ''}
+
+          ${canReview ? `
+            <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+              <button type="button" class="danger" onclick="rejectAdminPayment('${escapeAttr(p.id)}')">✕ Reject Proof</button>
+              <button type="button" style="background:#16a34a;" onclick="verifyAdminPayment('${escapeAttr(p.id)}')">✓ Verify Credited &amp; Release Vendor Orders</button>
+            </div>
+          ` : `<div style="font-size:12px;color:#166534;text-align:right;font-weight:700;">✅ Verified by ${escapeHtml(p.verified_by || 'Admin')} at ${escapeHtml(p.verified_at || '')}</div>`}
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    body.innerHTML = `<div class="empty-state">Could not load payments: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+window.verifyAdminPayment = async id => {
+  if (!confirm('Have you verified the actual credited amount in your UPI/bank statement? Approving will immediately release vendor sub-orders.')) return;
+  try {
+    const res = await window.mmApiFetch(`/admin/payments/${encodeURIComponent(id)}/verify`, { method: 'POST' });
+    alert(res.message || 'Payment verified and vendor orders released!');
+    await loadAll();
+  } catch (err) {
+    alert('Verification failed: ' + err.message);
+  }
+};
+
+window.rejectAdminPayment = async id => {
+  const reason = prompt('Enter rejection reason for the customer (e.g. UTR not found in bank statement):');
+  if (!reason || !reason.trim()) return;
+  try {
+    const res = await window.mmApiFetch(`/admin/payments/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: { rejection_reason: reason.trim() }
+    });
+    alert(res.message || 'Payment rejected. Vendor orders remain unreleased.');
+    await loadAll();
+  } catch (err) {
+    alert('Rejection failed: ' + err.message);
+  }
+};
+
+$('paymentStatusFilter')?.addEventListener('change', loadAdminPayments);
+$('refreshPaymentsBtn')?.addEventListener('click', loadAdminPayments);
+$('saveMarketplaceUpiBtn')?.addEventListener('click', async () => {
+  const upi_id = ($('adminMarketplaceUpiInput')?.value || '').trim();
+  const payee_name = ($('adminMarketplaceUpiNameInput')?.value || '').trim() || 'MAXMARKET Marketplace';
+  try {
+    await window.mmApiFetch('/admin/upi-settings', {
+      method: 'PUT',
+      body: { upi_id, payee_name }
+    });
+    msg('marketplaceUpiMsg', 'Receiving UPI saved!', true);
+  } catch (err) {
+    msg('marketplaceUpiMsg', err.message);
+  }
+});
+
+async function loadAdminSettlements() {
+  const sumBody = $('settlementsSummaryBody');
+  const histBody = $('settlementsHistoryBody');
+  if (!sumBody || !histBody || isVendorView) return;
+  try {
+    const data = await window.mmApiFetch('/admin/settlements');
+    const summary = data.vendor_summary || [];
+    const settlements = data.settlements || [];
+
+    sumBody.innerHTML = summary.length ? `
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead>
+            <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left;">
+              <th style="padding:10px;">Vendor</th>
+              <th style="padding:10px;">Shop UPI ID</th>
+              <th style="padding:10px;">Pending Amount</th>
+              <th style="padding:10px;">Paid Amount</th>
+              <th style="padding:10px;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summary.map(v => `
+              <tr style="border-bottom:1px solid #f1f5f9;">
+                <td style="padding:10px;"><b>${escapeHtml(v.vendor_name)}</b></td>
+                <td style="padding:10px;"><code>${escapeHtml(v.upi_id || '—')}</code></td>
+                <td style="padding:10px;color:#b45309;font-weight:700;">${money(v.pending_amount)} (${v.pending_count})</td>
+                <td style="padding:10px;color:#166534;font-weight:700;">${money(v.paid_amount)} (${v.paid_count})</td>
+                <td style="padding:10px;">
+                  <span style="padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:${v.pending_amount > 0 ? '#fef3c7' : '#dcfce7'};color:${v.pending_amount > 0 ? '#b45309' : '#166534'};">
+                    ${v.pending_amount > 0 ? 'Pending' : 'Settled'}
+                  </span>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    ` : '<div class="empty-state">No verified vendor settlements yet. Verify a UPI payment first.</div>';
+
+    histBody.innerHTML = settlements.length ? settlements.map(s => `
+      <div class="admin-order-card" style="margin-bottom:10px;">
+        <div class="row">
+          <div>
+            <b>${escapeHtml(s.vendor_name)}</b> · <span class="muted">${escapeHtml(s.id)}</span>
+            <div style="font-size:12px;color:#475569;margin-top:2px;">
+              Main Order: <b>${escapeHtml(s.main_order_id)}</b> · Sub-order: ${escapeHtml(s.vendor_order_id)} · Shop UPI: <code>${escapeHtml(s.vendor_upi_id || '—')}</code>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:16px;font-weight:800;color:#0b3d91;">${money(s.amount)}</div>
+            <span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:${s.status === 'Paid' ? '#dcfce7' : '#fef3c7'};color:${s.status === 'Paid' ? '#166534' : '#b45309'};">
+              ${escapeHtml(s.status)}
+            </span>
+          </div>
+        </div>
+        ${s.status === 'Paid' ? `
+          <div style="font-size:12px;color:#166534;margin-top:6px;">
+            ✅ Paid via ${escapeHtml(s.payout_method || 'UPI/Bank')} · Ref: <b>${escapeHtml(s.payout_reference || '—')}</b> (${escapeHtml(s.paid_at || '')})
+          </div>
+        ` : `
+          <div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:8px;flex-wrap:wrap;">
+            <input id="payoutRef_${escapeAttr(s.id)}" placeholder="Bank / UPI Transaction Reference *" style="max-width:260px;margin:0;padding:7px 10px;font-size:12px;">
+            <button type="button" onclick="markSettlementPaid('${escapeAttr(s.id)}')" style="background:#16a34a;margin:0;padding:8px 14px;font-size:12px;">✓ Mark as Paid</button>
+          </div>
+        `}
+      </div>
+    `).join('') : '<div class="empty-state">No settlement records yet.</div>';
+  } catch (err) {
+    sumBody.innerHTML = `<div class="empty-state">Could not load settlements: ${escapeHtml(err.message)}</div>`;
+    histBody.innerHTML = '';
+  }
+}
+
+window.markSettlementPaid = async id => {
+  const refInput = $(`payoutRef_${id}`);
+  const payout_reference = (refInput?.value || '').trim();
+  if (!payout_reference || payout_reference.length < 4) {
+    return alert('Please enter the actual bank/UPI transaction reference after transferring the payout.');
+  }
+  try {
+    const res = await window.mmApiFetch(`/admin/settlements/${encodeURIComponent(id)}/mark-paid`, {
+      method: 'POST',
+      body: { payout_reference }
+    });
+    alert(res.message || 'Settlement marked as Paid!');
+    await loadAdminSettlements();
+  } catch (err) {
+    alert('Failed to mark Paid: ' + err.message);
+  }
+};
+
+$('refreshSettlementsBtn')?.addEventListener('click', loadAdminSettlements);
+
+function renderVendorMySettlements(list) {
+  const box = $('vendorMySettlementsBox');
+  if (!box || !isVendorView) return;
+  const rows = list || [];
+  const pendingAmt = rows.filter(s => s.status !== 'Paid').reduce((sum, s) => sum + Number(s.amount || 0), 0);
+  const paidAmt = rows.filter(s => s.status === 'Paid').reduce((sum, s) => sum + Number(s.amount || 0), 0);
+  box.innerHTML = `
+    <h3 style="margin:0 0 8px 0;">💰 My Shop Settlements</h3>
+    <p class="muted" style="margin:0 0 10px 0;">Pending Payout: <b>${money(pendingAmt)}</b> · Paid Total: <b style="color:#166534;">${money(paidAmt)}</b></p>
+    ${rows.length ? rows.map(s => `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;font-size:12px;">
+        <div>
+          <b>Order ${escapeHtml(s.main_order_id)}</b> · ${escapeHtml(s.vendor_order_id)}
+          ${s.payout_reference ? `<div style="color:#166534;">Ref: <b>${escapeHtml(s.payout_reference)}</b></div>` : ''}
+        </div>
+        <div style="text-align:right;">
+          <b>${money(s.amount)}</b><br>
+          <span style="color:${s.status === 'Paid' ? '#166534' : '#b45309'};font-weight:700;">${escapeHtml(s.status)}</span>
+        </div>
+      </div>
+    `).join('') : '<p class="muted">No settlements recorded yet.</p>'}
+  `;
+}
+
 const adminNotifController = window.MMNotifications?.mount({
   container: '#adminNotifMount',
   portal: () => (isVendorView ? 'vendor' : 'admin'),
@@ -1554,7 +1823,9 @@ const adminNotifController = window.MMNotifications?.mount({
   getToken: () => window.mmGetIdToken ? window.mmGetIdToken() : window.sessionStorage.getItem('mm_admin_token'),
   onSelect: notif => {
     const link = String(notif.link || '');
-    if (link.includes('#vendor-requests') && !isVendorView) window.switchTab?.('requests');
+    if (link.includes('#payments') && !isVendorView) window.switchTab?.('payments');
+    else if (link.includes('#settlements') && !isVendorView) window.switchTab?.('settlements');
+    else if (link.includes('#vendor-requests') && !isVendorView) window.switchTab?.('requests');
     else if (link.includes('#rider-requests') && !isVendorView) window.switchTab?.('riderrequests');
     else if (link.includes('#orders') || notif.order_id) window.switchTab?.('orders');
     loadAll();

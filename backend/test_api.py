@@ -316,12 +316,17 @@ try:
     vendor_headers = {"Authorization": f"Bearer {vendor_token}"}
 
     stock_before_upi = client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"]
-    res_upi_blocked = client.post("/api/orders", headers=headers, json={
+    res_upi_ok = client.post("/api/orders", headers=headers, json={
         **receipt_payload,
         "payment_method": "Online Payment (UPI)"
     })
-    assert res_upi_blocked.status_code == 400, f"Online payment must be rejected (COD only), got {res_upi_blocked.status_code}"
-    assert client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"] == stock_before_upi
+    assert res_upi_ok.status_code == 201, f"Online UPI checkout should succeed, got {res_upi_ok.status_code}: {res_upi_ok.get_json()}"
+    upi_json = res_upi_ok.get_json()
+    assert upi_json["payment_method"] == "Online Payment (UPI)"
+    assert upi_json["vendor_release_status"] == "unreleased"
+    assert upi_json.get("upi_payment", {}).get("upi_link", "").startswith("upi://pay?")
+    # Restore stock reference for the subsequent COD cancellation test
+    stock_before_upi = client.get(f"/api/products/{order_item['id']}").get_json()["stock_quantity"]
 
     # Customer places a COD order and cancels it -> stock restores + cancellation email sent
     res_cancel_ord = client.post("/api/orders", headers=headers, json={
@@ -613,7 +618,112 @@ res_bad_phone_prof = client.put("/api/customer/profile", headers=headers, json={
 assert res_bad_phone_prof.status_code == 400
 print("✓ Strict 10-Digit Mobile Validation: Passed")
 
+# 22. Multi-Vendor UPI Payment Verification, Shop UPI Fallback/Edit & Vendor Settlements
+# 22a. Shop request without UPI ID falls back to Admin UPI ID; Admin can edit any shop's UPI ID
+res_vr_no_upi = client.post("/api/vendor-requests", json={
+    "shopName": "Coastal Spice Hub",
+    "ownerName": "Anand Shetty",
+    "email": "coastal.spice@example.com",
+    "phone": "9845098450",
+    "city": "Moodbidri, Mangaluru",
+    "address": "Swaraj Maidan",
+    "description": "Local spices"
+})
+assert res_vr_no_upi.status_code == 201
+assert res_vr_no_upi.get_json()["upi_id"] == "maxmarket.admin@okaxis"
+req_no_upi_id = res_vr_no_upi.get_json()["request_id"]
+res_vr_app = client.post(f"/api/vendor-requests/{req_no_upi_id}/approve", headers=headers)
+assert res_vr_app.status_code == 200
+approved_vid = res_vr_app.get_json()["vendor_id"]
+approved_vendor = next(v for v in client.get("/api/vendors").get_json() if v["id"] == approved_vid)
+assert approved_vendor["upi_id"] == "maxmarket.admin@okaxis"
+
+res_edit_upi = client.put(f"/api/vendors/{approved_vid}", headers=headers, json={"upi_id": "coastal.spice@okicici"})
+assert res_edit_upi.status_code == 200
+edited_vendor = next(v for v in client.get("/api/vendors").get_json() if v["id"] == approved_vid)
+assert edited_vendor["upi_id"] == "coastal.spice@okicici"
+
+# 22b. Multi-vendor UPI checkout splits 1 main order into N unreleased vendor_orders
+all_prods = [p for p in client.get("/api/products").get_json() if p.get("vendor_id") and int(p.get("stock_quantity", 0)) >= 2]
+vendor_a_prod = all_prods[0]
+vendor_a_id = vendor_a_prod["vendor_id"]
+vendor_b_prod = next(p for p in all_prods if p.get("vendor_id") != vendor_a_id)
+vendor_a_info = next(v for v in client.get("/api/vendors").get_json() if v["id"] == vendor_a_id)
+
+res_mv_upi = client.post("/api/orders", headers=headers, json={
+    "customer_name": "Multi Vendor Buyer",
+    "customer_email": "mv.buyer@example.com",
+    "customer_phone": "9876501234",
+    "delivery_address": "Vidyagiri, Moodbidri",
+    "payment_method": "Online Payment (UPI)",
+    "items": [
+        {"product_id": vendor_a_prod["id"], "quantity": 1},
+        {"product_id": vendor_b_prod["id"], "quantity": 1}
+    ]
+})
+assert res_mv_upi.status_code == 201, res_mv_upi.get_json()
+mv_data = res_mv_upi.get_json()
+mv_order_id = mv_data["order_id"]
+assert mv_data["is_multi_vendor"] is True
+assert mv_data["vendor_release_status"] == "unreleased"
+assert len(mv_data["vendor_orders"]) == 2
+assert "tr=" + mv_order_id in mv_data["upi_payment"]["upi_link"]
+
+# Unreleased order must NOT be visible to vendors yet
+v_a_login = client.post("/api/auth/login-vendor", json={"vendor_id": vendor_a_id})
+assert v_a_login.status_code == 200
+v_a_headers = {"Authorization": f"Bearer {v_a_login.get_json()['token']}"}
+v_a_orders_before = client.get("/api/orders", headers=v_a_headers).get_json()
+assert not any(o["id"] == mv_order_id for o in v_a_orders_before), "Unreleased UPI order must not appear to vendor"
+
+# 22c. Customer submits UTR & screenshot -> PENDING VERIFICATION (still unreleased!)
+res_submit_proof = client.post("/api/payments/submit", headers=headers, json={
+    "order_id": mv_order_id,
+    "utr_number": "412345678901",
+    "screenshot_url": "/uploads/test-receipt.png"
+})
+assert res_submit_proof.status_code == 200
+assert res_submit_proof.get_json()["payment_status"] == "PENDING VERIFICATION"
+
+# Admin rejects proof -> stays unreleased with rejection reason
+admin_pays = client.get("/api/admin/payments?status=pending_verification", headers=headers).get_json()
+mv_pay = next(p for p in admin_pays if p["order_id"] == mv_order_id)
+res_reject_pay = client.post(f"/api/admin/payments/{mv_pay['id']}/reject", headers=headers, json={
+    "rejection_reason": "UTR not matched in bank statement"
+})
+assert res_reject_pay.status_code == 200
+assert not any(o["id"] == mv_order_id for o in client.get("/api/orders", headers=v_a_headers).get_json())
+
+# Customer re-submits valid UTR -> Admin verifies -> vendor_orders released & Pending settlements created
+res_resubmit = client.post("/api/payments/submit", headers=headers, json={
+    "order_id": mv_order_id,
+    "utr_number": "412345679999",
+    "screenshot_url": "/uploads/test-receipt-valid.png"
+})
+assert res_resubmit.status_code == 200
+res_verify_pay = client.post(f"/api/admin/payments/{mv_pay['id']}/verify", headers=headers)
+assert res_verify_pay.status_code == 200
+assert res_verify_pay.get_json()["released_vendor_count"] == 2
+
+# Vendor A sees ONLY Vendor A's items/sub-order
+v_a_orders_after = client.get("/api/orders", headers=v_a_headers).get_json()
+v_a_mv = next((o for o in v_a_orders_after if o["id"] == mv_order_id), None)
+assert v_a_mv is not None, "Verified UPI order must be released to Vendor A"
+assert all(i["vendor_id"] == vendor_a_id for i in v_a_mv["items"]), "Vendor A must only see Vendor A's items"
+
+# Admin checks settlements & marks Vendor A settlement Paid with transaction reference
+stl_data = client.get("/api/admin/settlements", headers=headers).get_json()
+v_a_stl = next(s for s in stl_data["settlements"] if s["main_order_id"] == mv_order_id and s["vendor_id"] == vendor_a_id)
+assert v_a_stl["status"] == "Pending"
+res_mark_paid = client.post(f"/api/admin/settlements/{v_a_stl['id']}/mark-paid", headers=headers, json={
+    "payout_reference": "NEFT9988776655"
+})
+assert res_mark_paid.status_code == 200
+assert res_mark_paid.get_json()["settlement"]["status"] == "Paid"
+assert res_mark_paid.get_json()["settlement"]["payout_reference"] == "NEFT9988776655"
+print("✓ Multi-Vendor UPI Payment Verification, Shop UPI & Settlements: Passed")
+
 print("==================================================")
-print("  ALL 21 TESTS PASSED PERFECTLY!")
+print("  ALL 22 TESTS PASSED PERFECTLY!")
 print("==================================================")
 _tmp_dir.cleanup()

@@ -417,6 +417,9 @@
       <label>City *<input required name="city" value="Moodbidri, Mangaluru" placeholder="City"></label>
       <label>Area / Street<input name="address" placeholder="e.g. Vidyagiri, Swaraj Maidan Rd"></label>
     </div>
+    <label>Shop UPI ID (for Settlements)
+      <input name="upiId" id="reqShopUpiInput" placeholder="e.g. greenbasket@okicici (leave blank to use Admin UPI ID)">
+    </label>
     <label>What products do you sell? *<textarea required name="description" rows="3" placeholder="Tell us about the products and categories your shop offers…"></textarea></label>
     <button class="primary full" type="submit" id="submitRequestBtn">Submit Shop Request <span>→</span></button>
     <p class="fineprint" id="requestNote">Your request is sent to the backend admin panel for review and approval.</p>
@@ -474,13 +477,13 @@
   <form id="checkoutForm">
     <button type="button" class="close" id="closeCart">×</button>
     <span class="eyebrow dark">SHOPPING CART & CHECKOUT</span>
-    <h2>Order with Cash on Delivery</h2>
+    <h2>Checkout — COD or Online UPI</h2>
 
-    <div class="cod-banner">
-      <span class="cod-icon">💵</span>
+    <div class="cod-banner" id="checkoutModeBanner">
+      <span class="cod-icon">💳</span>
       <div>
-        <b>Cash on Delivery (COD) ONLY</b>
-        <p>No upfront payment or card needed. Simply pay cash to the courier when your package arrives at your door.</p>
+        <b>Multi-Vendor Single Checkout</b>
+        <p>Order from one or multiple local shops in one checkout. Pay via <b>Cash on Delivery (COD)</b> or <b>Online Payment (UPI)</b> with Admin verification.</p>
       </div>
     </div>
 
@@ -535,6 +538,10 @@
         <input type="radio" name="paymentMethod" value="Cash on Delivery (COD)" checked>
         <span><b>💵 Cash on Delivery (COD)</b><small>Pay cash when your package arrives · Order acknowledgement emailed instantly</small></span>
       </label>
+      <label class="pay-method-opt" style="margin-top:8px;">
+        <input type="radio" name="paymentMethod" value="Online Payment (UPI)">
+        <span><b>📱 Online Payment (UPI — QR / GPay / PhonePe)</b><small>Pay exact total via UPI QR/link, then upload screenshot &amp; UTR for Admin verification</small></span>
+      </label>
     </div>
 
     <div id="checkoutErrorBox" class="hidden" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:8px;padding:10px 12px;font-size:12px;font-weight:600;margin-top:12px;line-height:1.5;"></div>
@@ -565,11 +572,56 @@
   <button type="button" class="secondary full" id="successContinueBtn" style="margin-top:8px;">Continue Shopping</button>
 </dialog>
 
+<!-- UPI Payment QR & Proof Submission Dialog -->
+<dialog id="upiPaymentDialog" class="modal" style="max-width:520px;width:95%;">
+  <form id="upiProofForm">
+    <button type="button" class="close" id="closeUpiPayment">×</button>
+    <span class="eyebrow dark">UPI PAYMENT & VERIFICATION</span>
+    <h2>Complete Your UPI Payment</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+      Scan the QR code or tap <b>Open UPI App</b> to pay the exact total to the Marketplace Receiving UPI ID. Then upload your payment screenshot and UTR number.
+    </p>
+
+    <div style="background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:14px;text-align:center;margin-bottom:12px;">
+      <div style="font-size:12px;color:var(--muted);">Order Reference: <b id="upiOrderRefText" style="color:#0b3d91;">—</b></div>
+      <div style="font-size:22px;font-weight:800;color:#166534;margin:4px 0;" id="upiExactAmountText">₹0.00</div>
+      <div style="font-size:12px;color:#334155;margin-bottom:10px;">Payee UPI ID: <b id="upiPayeeIdText">—</b></div>
+      <img id="upiQrImage" alt="UPI Payment QR Code" style="width:190px;height:190px;border-radius:10px;border:1px solid var(--line);background:#fff;padding:6px;display:inline-block;">
+      <div style="margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+        <a id="upiDeepLinkBtn" href="#" class="primary" style="text-decoration:none;font-size:12px;padding:8px 14px;display:inline-flex;align-items:center;gap:6px;">📱 Open GPay / UPI App</a>
+        <button type="button" id="copyUpiIdBtn" class="secondary" style="font-size:12px;padding:8px 12px;margin:0;">📋 Copy UPI ID</button>
+      </div>
+    </div>
+
+    <div id="upiVendorBreakdown" style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12px;"></div>
+
+    <div id="upiRejectionBanner" class="hidden" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:8px;padding:10px;font-size:12px;margin-bottom:10px;"></div>
+
+    <input type="hidden" id="upiOrderIdInput">
+    <input type="hidden" id="upiScreenshotUrlInput">
+
+    <label>UTR / UPI Transaction Reference Number *
+      <input required id="upiUtrInput" placeholder="e.g. 412345678901 (12-digit UTR)" minlength="6" maxlength="40">
+    </label>
+
+    <label>Upload Payment Screenshot *
+      <input type="file" id="upiScreenshotFile" accept="image/*" style="padding:8px;border:1px dashed var(--line);border-radius:8px;width:100%;">
+    </label>
+    <div id="upiScreenshotStatus" style="font-size:11px;color:var(--muted);margin-top:-4px;margin-bottom:8px;"></div>
+    <img id="upiScreenshotPreview" class="hidden" alt="Uploaded payment screenshot" style="max-height:140px;border-radius:8px;border:1px solid var(--line);margin-bottom:10px;">
+
+    <div id="upiProofMessage" class="hidden" style="border-radius:8px;padding:10px;font-size:12px;font-weight:600;margin-bottom:10px;"></div>
+
+    <button type="submit" class="primary full" id="submitUpiProofBtn">Submit UTR &amp; Screenshot for Verification →</button>
+    <p class="fineprint" style="margin-top:8px;">Vendor orders are released only after the Admin verifies the actual credited transaction.</p>
+  </form>
+</dialog>
+
 <!-- Customer Orders History Dialog -->
 <dialog id="myOrdersDialog" class="modal orders-modal" style="max-width:640px;width:95%;">
   <form method="dialog"><button class="close" aria-label="Close">×</button></form>
   <span class="eyebrow dark">YOUR ORDER HISTORY & LIVE TRACKING</span>
-  <h2>My Orders (Cash on Delivery)</h2>
+  <h2>My Orders &amp; Payment Tracking</h2>
   <div id="orderPhoneFilterRow" style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;">
     <input id="orderLookupPhone" type="text" placeholder="Search by Phone or Order ID (e.g. COD-20261201-5510)…" style="flex:1;min-width:200px;">
     <button type="button" class="primary" id="lookupOrdersBtn" style="padding:8px 14px;font-size:12px;margin:0;">Track / Search</button>
