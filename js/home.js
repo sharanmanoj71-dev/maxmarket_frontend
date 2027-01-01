@@ -2419,6 +2419,12 @@
       categories = catsRes || [];
       vendors = vensRes || [];
 
+      if (comparedIds.length) {
+        const validIds = new Set(products.map(p => String(p.id)));
+        comparedIds = comparedIds.filter(id => validIds.has(String(id)));
+        updateCompareUI();
+      }
+
       renderCategoryOptions();
       renderProducts();
       renderRecentlyViewedShelf();

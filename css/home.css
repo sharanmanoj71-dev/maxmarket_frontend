@@ -809,6 +809,16 @@
   background: #fff;
   min-width: 180px;
 }
+@media (max-width: 760px) {
+  #floatingCompareBar {
+    bottom: 82px !important;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    padding: 8px 14px !important;
+    gap: 10px !important;
+    font-size: 12px !important;
+  }
+}
 
 .geofence-status-banner {
   padding: 8px 12px;

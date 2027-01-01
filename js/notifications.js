@@ -79,15 +79,16 @@
         font-size: 10px; font-weight: 800; text-transform: uppercase; padding: 2px 7px;
         border-radius: 999px; background: #e0f2fe; color: #0369a1;
       }
-      .mm-notif-actions { display: flex; align-items: center; gap: 6px; }
+      .mm-notif-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
       .mm-notif-link-btn {
         background: transparent; border: none; color: #1769e0; font-size: 11px; font-weight: 700;
-        cursor: pointer; padding: 3px 6px; border-radius: 6px;
+        cursor: pointer; padding: 4px 7px; border-radius: 6px; height: auto; margin: 0; line-height: 1.2;
       }
       .mm-notif-link-btn:hover { background: #eff6ff; }
-      .mm-notif-list { max-height: 360px; overflow-y: auto; }
+      .mm-notif-list { flex: 1; min-height: 0; max-height: 360px; overflow-y: auto; }
       .mm-notif-item {
-        display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px;
+        display: flex; gap: 10px; align-items: flex-start; justify-content: flex-start;
+        padding: 11px 14px; height: auto; min-height: 0; margin: 0; white-space: normal;
         border-bottom: 1px solid #f1f5f9; cursor: pointer; text-align: left; width: 100%;
         background: #ffffff; border-left: 3px solid transparent; border-right: none; border-top: none;
         transition: background 0.14s ease;
