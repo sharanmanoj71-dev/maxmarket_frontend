@@ -739,6 +739,7 @@ v_a_sum = next(vs for vs in stl_data2["vendor_summary"] if vs["vendor_id"] == ve
 expected_accumulated = round(float(v_a_stl["amount"]) * 2, 2)
 assert v_a_sum["pending_count"] >= 2
 assert abs(v_a_sum["pending_amount"] - expected_accumulated) < 0.01, f"Expected accumulated {expected_accumulated}, got {v_a_sum['pending_amount']}"
+assert v_a_sum["payout_upi_link"], f"payout_upi_link is missing in {v_a_sum}"
 assert f"am={v_a_sum['pending_amount']:.2f}" in v_a_sum["payout_upi_link"]
 assert "api.qrserver.com" in v_a_sum["payout_qr_url"]
 

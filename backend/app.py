@@ -3871,7 +3871,10 @@ def handle_orders():
                     "subtotal": 0.0,
                 }
             vendor_groups[vid]["items"].append(item)
-            vendor_groups[vid]["subtotal"] += float(item.get("line_total", 0) or 0)
+            item_sub = item.get("subtotal") if item.get("subtotal") is not None else item.get("line_total")
+            if item_sub is None:
+                item_sub = float(item.get("price", 0) or 0) * int(item.get("quantity", 1) or 1)
+            vendor_groups[vid]["subtotal"] += float(item_sub or 0)
 
         group_list = list(vendor_groups.values())
         remaining_discount = round(discount_amount, 2)
