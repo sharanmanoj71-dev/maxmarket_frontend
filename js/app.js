@@ -178,46 +178,6 @@ $('googleLoginBtn').onclick = async () => {
   }
 };
 
-$('demoAdminBtn').onclick = async () => {
-  try {
-    msg('authMsg', 'Signing in as Administrator…');
-    const res = await window.mmApiFetch('/auth/login-admin', {
-      method: 'POST',
-      body: { demo_mode: true }
-    });
-    window.sessionStorage.setItem('mm_admin_token', res.token);
-    window.sessionStorage.setItem('mm_user_role', 'admin');
-    await acceptSession({
-      uid: res.user.uid,
-      email: res.user.email,
-      displayName: res.user.full_name,
-      getIdToken: async () => res.token
-    }, res.token);
-  } catch (e) {
-    msg('authMsg', e.message);
-  }
-};
-
-$('demoVendorBtn').onclick = async () => {
-  try {
-    msg('authMsg', 'Signing in as Approved Vendor…');
-    const res = await window.mmApiFetch('/auth/login-vendor', {
-      method: 'POST',
-      body: {}
-    });
-    window.sessionStorage.setItem('mm_admin_token', res.token);
-    window.sessionStorage.setItem('mm_user_role', 'vendor');
-    await acceptSession({
-      uid: res.user.uid,
-      email: res.user.email,
-      displayName: res.user.full_name,
-      getIdToken: async () => res.token
-    }, res.token);
-  } catch (e) {
-    msg('authMsg', e.message);
-  }
-};
-
 $('logoutBtn').onclick = async () => {
   window.sessionStorage.removeItem('mm_admin_token');
   window.sessionStorage.removeItem('mm_user_role');

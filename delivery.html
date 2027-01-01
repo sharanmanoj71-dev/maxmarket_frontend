@@ -142,18 +142,6 @@
 
       <!-- Panel 1: Approved Rider Sign In -->
       <div id="riderLoginPanel">
-        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px;">
-          <b style="font-size:12px;color:#0b3d91;display:block;margin-bottom:8px;">🚀 Quick Demo Approved Riders (Moodbidri & Mangaluru):</b>
-          <button type="button" class="secondary" id="demoRider1Btn" style="width:100%;margin:0 0 8px;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-            <span>🛵 Arjun Shetty (Swaraj Maidan, Moodbidri)</span>
-            <span style="font-size:11px;color:#16a34a;font-weight:700;">Approved · Login →</span>
-          </button>
-          <button type="button" class="secondary" id="demoRider2Btn" style="width:100%;margin:0;text-align:left;padding:10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-            <span>🛵 Sanjay Poojary (Vidyagiri & Mangaluru)</span>
-            <span style="font-size:11px;color:#16a34a;font-weight:700;">Approved · Login →</span>
-          </button>
-        </div>
-
         <form id="partnerLoginForm" style="display:flex;flex-direction:column;gap:10px;">
           <div>
             <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Approved Rider Email *</label>
@@ -853,8 +841,6 @@
       }
     };
 
-    $('#demoRider1Btn').onclick = () => loginPartner({ rider_id: 'rider-arjun-1' });
-    $('#demoRider2Btn').onclick = () => loginPartner({ rider_id: 'rider-sanjay-2' });
     $('#refreshJobsBtn').onclick = () => { toast('Refreshing jobs…'); loadDeliveryJobs(); };
     $('#partnerLogoutBtn').onclick = logoutPartner;
 
