@@ -1033,7 +1033,7 @@ def _init_db_impl():
             conn.rollback()
         try:
             ver_row = cursor.execute(
-                "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v3'"
+                "SELECT value FROM app_settings WHERE key = 'schema_seed_version_v4'"
             ).fetchone()
             if ver_row and ver_row["value"] == "done":
                 try:
@@ -1392,6 +1392,10 @@ def _init_db_impl():
         ("cat-electronics", "Electronics", "Neighbourhood tech essentials, mobile accessories, cables, and audio gear", "🎧"),
         ("cat-home", "Home & Living", "Decor, kitchenware, bedding, plants, and handy home goods", "🪴"),
         ("cat-beauty", "Beauty & Ritual", "Herbal skincare, grooming oils, organic soaps, and personal wellness", "🌸"),
+        ("cat-health", "Health & Wellness", "Ayurvedic tonics, raw forest honey, herbal teas, and daily nutrition", "🩺"),
+        ("cat-books", "Books & Stationery", "College notebooks, art supplies, backpacks, and study essentials", "📚"),
+        ("cat-sports", "Sports & Fitness", "Cricket gear, yoga mats, fitness accessories, and outdoor sports", "🏏"),
+        ("cat-pet", "Pet Care & Supplies", "Nutritious pet food, leashes, grooming, and herbal pet care", "🐾"),
         ("cat-other", "Other Essentials", "General supplies, stationery, pet food, and neighbourhood items", "📦")
     ]
     cursor.executemany("INSERT OR IGNORE INTO categories (id, name, description, icon) VALUES (?, ?, ?, ?)", seed_categories)
@@ -1407,7 +1411,11 @@ def _init_db_impl():
         ("ven-khadi-loom", "vendor-user-7", "Tulunadu Khadi & Handloom", "Pooja Alva", "+91 98456 77889", "khadiloom@maxmarket.local", "Jain Temple Bazaar & Hampankatta, Mangaluru", "Moodbidri, Mangaluru", "Handspun breathable khadi textiles, organic cotton apparel, and cotton rag journals.", "https://images.unsplash.com/photo-1607083206869-4c7672e72a8a?auto=format&fit=crop&w=400&q=80", "active"),
         ("ven-vedic-glow", "vendor-user-8", "Vedic Glow Naturals", "Dr. Shalini Rao", "+91 98457 88990", "vedicglow@maxmarket.local", "Ganjimutt Main Road, Moodbidri–Mangaluru Highway", "Moodbidri, Mangaluru", "Ayurvedic plant-based skin remedies, botanical soaps, and cold-pressed elixirs.", "https://images.unsplash.com/photo-1608248597359-bb5b2f21618a?auto=format&fit=crop&w=400&q=80", "active"),
         ("ven-urban-greens", "vendor-user-9", "Urban Greens Nursery", "Suresh Acharya", "+91 98458 99001", "urbangreens@maxmarket.local", "Karkala Bypass Road, Alangar, Moodbidri", "Moodbidri, Mangaluru", "Air-purifying houseplants, organic potting blends, and natural pet essentials.", "https://images.unsplash.com/photo-1485955900006-10f4d324d411?auto=format&fit=crop&w=400&q=80", "active"),
-        ("ven-zaveri-audio", "vendor-user-10", "Mangaluru Sound & Gear", "Kunal Shenoy", "+91 98459 00112", "zaverisound@maxmarket.local", "Shop 9, MG Road, Ballalbagh, Mangaluru", "Mangaluru", "Studio monitors, retro wireless speakers, and audio gear serving Moodbidri & Mangaluru.", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=400&q=80", "active")
+        ("ven-zaveri-audio", "vendor-user-10", "Mangaluru Sound & Gear", "Kunal Shenoy", "+91 98459 00112", "zaverisound@maxmarket.local", "Shop 9, MG Road, Ballalbagh, Mangaluru", "Mangaluru", "Studio monitors, retro wireless speakers, and audio gear serving Moodbidri & Mangaluru.", "https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-alvas-books", "vendor-user-11", "Vidyagiri Books & Stationery", "Harish Acharya", "+91 98450 71122", "vidyagiribooks@maxmarket.local", "Opposite Alva's Campus Gate, Vidyagiri, Moodbidri", "Moodbidri, Mangaluru", "Notebooks, engineering & degree stationery, art kits, and student backpacks.", "https://images.unsplash.com/photo-1524995997946-a1c2e315a42f?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-canara-health", "vendor-user-12", "Canara Ayurveda & Wellness", "Dr. Nandini Kini", "+91 98451 72233", "canarahealth@maxmarket.local", "Car Street, Near Bus Stand, Moodbidri", "Moodbidri, Mangaluru", "Authentic Western Ghats forest honey, herbal immunity teas, and ayurvedic wellness.", "https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-coastal-sports", "vendor-user-13", "Coastal Sports & Fitness", "Praveen Alva", "+91 98452 73344", "coastalsports@maxmarket.local", "Shop 7, Swaraj Maidan Complex, Moodbidri", "Moodbidri, Mangaluru", "Cricket bats, yoga mats, badminton gear, and home fitness essentials.", "https://images.unsplash.com/photo-1517649763962-0c623066013b?auto=format&fit=crop&w=400&q=80", "active"),
+        ("ven-paws-moodbidri", "vendor-user-14", "Moodbidri Paws & Pet Mart", "Kavya Shetty", "+91 98453 74455", "pawsmoodbidri@maxmarket.local", "Alangar Cross Road, Moodbidri", "Moodbidri, Mangaluru", "Nutritious dog & cat food, collars, leashes, and pet grooming accessories.", "https://images.unsplash.com/photo-1583337130417-3346a1be7dee?auto=format&fit=crop&w=400&q=80", "active")
     ]
     cursor.executemany("""
         INSERT INTO vendors (id, owner_user_id, name, owner_name, phone, email, address, city, description, logo_url, status)
@@ -1472,7 +1480,42 @@ def _init_db_impl():
         # Other Essentials
         ("prod-o1", "ven-khadi-loom", "cat-other", "Handmade Cotton Rag Journal (Deckle Edge)", "Stationery", "Antique leather bound diary with recycled cotton rag deckle edge paper.", 350.00, 25, "book", "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80", "active"),
         ("prod-o2", "ven-urban-greens", "cat-other", "All-Natural Organic Catnip & Herbal Chew Toy", "Pet Care", "Dried catnip stuffed in unbleached jute pouch for safe playful felines.", 180.00, 30, "piece", "https://images.unsplash.com/photo-1548767797-d8c844163c4c?auto=format&fit=crop&w=600&q=80", "active"),
-        ("prod-o3", "ven-bandra-pottery", "cat-other", "Eco-Friendly Bamboo Cutlery Travel Kit", "Lifestyle", "Reusable bamboo fork, spoon, knife, straw, and cleaning brush in canvas wrap.", 220.00, 40, "set", "https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=600&q=80", "active")
+        ("prod-o3", "ven-bandra-pottery", "cat-other", "Eco-Friendly Bamboo Cutlery Travel Kit", "Lifestyle", "Reusable bamboo fork, spoon, knife, straw, and cleaning brush in canvas wrap.", 220.00, 40, "set", "https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Additional Synthetic Coastal & Moodbidri Products Across Categories
+        ("prod-g3", "ven-green-basket", "cat-groceries", "Coastal Red Matta Parboiled Rice (5kg)", "Grains", "Unpolished nutrient-rich red matta rice harvested from Dakshina Kannada paddy fields.", 390.00, 40, "bag", "https://images.unsplash.com/photo-1536304993881-ff6e9eefa2a6?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-g4", "ven-malabar-spice", "cat-groceries", "Kundapura Wood-Pressed Virgin Coconut Oil (1L)", "Oils & Ghee", "Pure aromatic cold-pressed coconut oil ideal for coastal cooking and hair care.", 340.00, 28, "L", "https://images.unsplash.com/photo-1526947425960-945c6e72858f?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-g5", "ven-malabar-spice", "cat-groceries", "Whole Roasted Mangalore Cashews W240 (500g)", "Dry Fruits", "Crunchy slow-roasted coastal cashews lightly dusted with sea salt.", 540.00, 24, "pack", "https://images.unsplash.com/photo-1599599810769-bcde5a160d32?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-f4", "ven-shree-krishna", "cat-food", "Mangalore Buns & Coconut Chutney Combo (4 pcs)", "Traditional Snacks", "Soft, fluffy banana-infused coastal buns served with fresh ground coconut chutney.", 110.00, 35, "pack", "https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-f5", "ven-shree-krishna", "cat-food", "Crispy Nendran Banana Chips (250g)", "Savouries", "Thinly sliced Kerala Nendran banana chips fried in pure coconut oil.", 145.00, 40, "pack", "https://images.unsplash.com/photo-1566478989037-eec170784d0b?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-d4", "ven-city-bakes", "cat-dairy", "Clay-Pot Set Thick Farm Curd (500g)", "Curd", "Naturally fermented thick creamy curd set in breathable terracotta matka.", 75.00, 45, "pot", "https://images.unsplash.com/photo-1488477181946-6428a0291777?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-d5", "ven-city-bakes", "cat-dairy", "Kesar Badam Chilled Milk (200ml Pack of 4)", "Beverages", "Saffron and crushed almond farm milk sweetened lightly with jaggery.", 180.00, 32, "pack", "https://images.unsplash.com/photo-1563636619-e9143da7973b?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-fa5", "ven-khadi-loom", "cat-fashion", "Mangaluru Handloom Pure Cotton Saree", "Ethnic Wear", "Traditional woven border cotton saree with breathable coastal weave.", 1650.00, 14, "piece", "https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-fa6", "ven-khadi-loom", "cat-fashion", "Everyday Organic Canvas Slip-On Sneakers", "Footwear", "Cushioned breathable cotton canvas shoes for campus and daily walks.", 1099.00, 22, "pair", "https://images.unsplash.com/photo-1525966222134-fcfa99b8ae77?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-e4", "ven-apex-tech", "cat-electronics", "20000mAh 22.5W Fast Charging Power Bank", "Chargers", "Dual USB-A + Type-C PD power bank with digital percentage display.", 1699.00, 18, "piece", "https://images.unsplash.com/photo-1609091839311-d5365f9ff1c5?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-e5", "ven-zaveri-audio", "cat-electronics", "Silent-Click Ergonomic Wireless Mouse", "Accessories", "2.4GHz + Bluetooth dual-mode wireless mouse with rechargeable battery.", 699.00, 26, "piece", "https://images.unsplash.com/photo-1527864550417-7fd91fc51a46?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-h5", "ven-bandra-pottery", "cat-home", "Handwoven Natural Cane Storage Basket", "Organizers", "Artisanal split-cane utility basket for laundry, magazines, or living room.", 640.00, 20, "piece", "https://images.unsplash.com/photo-1595428774223-ef52624120d2?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-h6", "ven-bandra-pottery", "cat-home", "Traditional Solid Brass Nilavilakku Diya", "Decor", "Hand-polished 7-inch solid brass oil lamp for pooja and festive lighting.", 790.00, 18, "piece", "https://images.unsplash.com/photo-1513519245088-029295015038?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-b5", "ven-vedic-glow", "cat-beauty", "Pure Aloe Vera & Vetiver Soothing Gel (200ml)", "Skincare", "Cooling non-sticky botanical gel for post-sun hydration and daily skin care.", 220.00, 38, "jar", "https://images.unsplash.com/photo-1556228578-8c89e6adf883?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-b6", "ven-vedic-glow", "cat-beauty", "Hibiscus & Bhringraj Herbal Hair Oil (250ml)", "Hair Care", "Slow-infused ayurvedic scalp oil with curry leaves, hibiscus, and virgin coconut.", 310.00, 30, "bottle", "https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Health & Wellness
+        ("prod-hw1", "ven-canara-health", "cat-health", "Raw Wild Western Ghats Forest Honey (500g)", "Natural Sweeteners", "Unheated, unfiltered raw multiflora honey ethically harvested from Western Ghats.", 440.00, 30, "jar", "https://images.unsplash.com/photo-1587049352846-4a222e784d38?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-hw2", "ven-canara-health", "cat-health", "Tulsi, Ginger & Lemongrass Immunity Tea (100g)", "Herbal Teas", "Caffeine-free aromatic herbal infusion for soothing daily immunity.", 210.00, 40, "tin", "https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-hw3", "ven-canara-health", "cat-health", "Organic Ashwagandha Root Powder (250g)", "Ayurveda", "Finely milled adaptogenic ashwagandha root for energy and restful sleep.", 295.00, 25, "pack", "https://images.unsplash.com/photo-1505751172876-fa1923c5c528?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Books & Stationery
+        ("prod-bk1", "ven-alvas-books", "cat-books", "A4 Spiral Ruled College Notebooks (Pack of 6)", "Notebooks", "Thick 70 GSM bright ruled pages with durable water-resistant covers.", 360.00, 60, "pack", "https://images.unsplash.com/photo-1531346878377-a5be20888e57?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-bk2", "ven-alvas-books", "cat-books", "Waterproof Campus Laptop Backpack 28L", "Bags", "Padded 15.6-inch laptop sleeve, bottle pockets, and ergonomic shoulder straps.", 999.00, 20, "piece", "https://images.unsplash.com/photo-1553062407-98eeb64c6a62?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-bk3", "ven-alvas-books", "cat-books", "24-Shade Acrylic Paint & Brush Art Set", "Art Supplies", "Vibrant student & studio grade acrylic colors with 6 fine nylon brushes.", 450.00, 28, "set", "https://images.unsplash.com/photo-1513364776144-60967b0f800f?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Sports & Fitness
+        ("prod-sp1", "ven-coastal-sports", "cat-sports", "Non-Slip 6mm Eco Cork & TPE Yoga Mat", "Fitness", "Extra-cushioned reversible yoga & stretching mat with carry strap.", 799.00, 22, "piece", "https://images.unsplash.com/photo-1592432678016-e910b452f9a2?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-sp2", "ven-coastal-sports", "cat-sports", "Kashmir Willow Hard-Tennis Cricket Bat", "Cricket", "Lightweight full-size scoop willow bat with contoured rubber grip.", 1150.00, 16, "piece", "https://images.unsplash.com/photo-1531415074968-036ba1b575da?auto=format&fit=crop&w=600&q=80", "active"),
+
+        # Pet Care & Supplies
+        ("prod-pt1", "ven-paws-moodbidri", "cat-pet", "Adult Dog Chicken & Brown Rice Kibble (3kg)", "Dog Food", "Balanced protein-rich dry dog food with omega fatty acids for shiny coat.", 680.00, 24, "bag", "https://images.unsplash.com/photo-1589924691995-400dc9ecc119?auto=format&fit=crop&w=600&q=80", "active"),
+        ("prod-pt2", "ven-paws-moodbidri", "cat-pet", "Reflective Padded Nylon Dog Collar & Leash", "Accessories", "Heavy-duty breathable leash and adjustable collar for safe evening walks.", 340.00, 30, "set", "https://images.unsplash.com/photo-1601758228041-f3b2795255f1?auto=format&fit=crop&w=600&q=80", "active")
     ]
     cursor.executemany("INSERT OR IGNORE INTO products (id, vendor_id, category_id, name, subcategory, description, price, stock_quantity, unit, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_products)
 
@@ -1682,7 +1725,7 @@ def _init_db_impl():
 
     cursor.execute("""
         INSERT INTO app_settings (key, value, updated_at)
-        VALUES ('schema_seed_version_v3', 'done', datetime('now'))
+        VALUES ('schema_seed_version_v4', 'done', datetime('now'))
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
     """)
 
