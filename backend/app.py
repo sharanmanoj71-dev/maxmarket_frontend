@@ -1281,6 +1281,9 @@ def _init_db_impl():
         "ALTER TABLE vendor_orders ADD COLUMN net_payable_amount REAL NOT NULL DEFAULT 0.0",
         "ALTER TABLE vendor_settlements ADD COLUMN status TEXT NOT NULL DEFAULT 'Pending'",
         "ALTER TABLE vendor_settlements ADD COLUMN payout_method TEXT DEFAULT 'UPI / Bank Transfer'",
+        "ALTER TABLE payments ALTER COLUMN transaction_id DROP NOT NULL",
+        "ALTER TABLE payments ALTER COLUMN screenshot_url DROP NOT NULL",
+        "DROP INDEX IF EXISTS idx_payments_tx_active",
     ]:
         try:
             conn.commit()
@@ -3928,11 +3931,13 @@ def handle_orders():
             db.execute("""
                 INSERT INTO payments (
                     id, order_id, customer_id, customer_email, amount,
-                    upi_id, upi_link, qr_url, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment')
+                    upi_id, upi_link, qr_url, transaction_id, screenshot_url,
+                    status, payment_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'awaiting_payment', 'AWAITING PAYMENT')
             """, (
                 pay_id, order_id, customer_id, customer_email, final_total,
-                upi_payment_info["upi_id"], upi_payment_info["upi_link"], upi_payment_info["qr_url"]
+                upi_payment_info["upi_id"], upi_payment_info["upi_link"], upi_payment_info["qr_url"],
+                f"AWAIT-{order_id}"
             ))
 
         db.commit()
@@ -4299,13 +4304,15 @@ def submit_upi_payment_proof():
         db.execute("""
             UPDATE payments
             SET utr_number = ?,
+                transaction_id = ?,
                 screenshot_url = ?,
                 status = 'pending_verification',
+                payment_status = 'PENDING VERIFICATION',
                 rejection_reason = NULL,
                 submitted_at = datetime('now'),
                 updated_at = datetime('now')
             WHERE id = ?
-        """, (utr_number, screenshot_url, pay_id))
+        """, (utr_number, utr_number, screenshot_url, pay_id))
     else:
         upi_cfg = _get_marketplace_upi_config(db)
         upi_info = _build_upi_payment_info(upi_cfg["upi_id"], upi_cfg["payee_name"], order_row["total_amount"], order_id)
@@ -4313,13 +4320,13 @@ def submit_upi_payment_proof():
         db.execute("""
             INSERT INTO payments (
                 id, order_id, customer_id, customer_email, amount,
-                upi_id, upi_link, qr_url, utr_number, screenshot_url,
-                status, submitted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_verification', datetime('now'))
+                upi_id, upi_link, qr_url, utr_number, transaction_id, screenshot_url,
+                status, payment_status, submitted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_verification', 'PENDING VERIFICATION', datetime('now'))
         """, (
             pay_id, order_id, order_row["customer_id"], order_row["customer_email"],
             order_row["total_amount"], upi_info["upi_id"], upi_info["upi_link"],
-            upi_info["qr_url"], utr_number, screenshot_url
+            upi_info["qr_url"], utr_number, utr_number, screenshot_url
         ))
 
     db.execute(
@@ -4427,6 +4434,7 @@ def admin_verify_payment(id):
     db.execute("""
         UPDATE payments
         SET status = 'verified',
+            payment_status = 'VERIFIED',
             rejection_reason = NULL,
             verified_by = ?,
             verified_at = datetime('now'),
@@ -4578,6 +4586,7 @@ def admin_reject_payment(id):
     db.execute("""
         UPDATE payments
         SET status = 'rejected',
+            payment_status = 'REJECTED',
             rejection_reason = ?,
             verified_by = ?,
             verified_at = datetime('now'),
