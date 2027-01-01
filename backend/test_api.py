@@ -715,13 +715,40 @@ assert all(i["vendor_id"] == vendor_a_id for i in v_a_mv["items"]), "Vendor A mu
 stl_data = client.get("/api/admin/settlements", headers=headers).get_json()
 v_a_stl = next(s for s in stl_data["settlements"] if s["main_order_id"] == mv_order_id and s["vendor_id"] == vendor_a_id)
 assert v_a_stl["status"] == "Pending"
-res_mark_paid = client.post(f"/api/admin/settlements/{v_a_stl['id']}/mark-paid", headers=headers, json={
+
+# Place & verify a SECOND UPI order for Vendor A -> Pending total must automatically accumulate & generate total QR
+res_mv_upi2 = client.post("/api/orders", headers=headers, json={
+    "customer_name": "Second Order Buyer",
+    "customer_email": "second.buyer@example.com",
+    "customer_phone": "9876501235",
+    "delivery_address": "Vidyagiri, Moodbidri",
+    "payment_method": "Online Payment (UPI)",
+    "items": [{"product_id": vendor_a_prod["id"], "quantity": 1}]
+})
+assert res_mv_upi2.status_code == 201
+mv_order_id2 = res_mv_upi2.get_json()["order_id"]
+assert client.post("/api/payments/submit", headers=headers, json={
+    "order_id": mv_order_id2,
+    "utr_number": "412345680001",
+    "screenshot_url": "/uploads/test-receipt2.png"
+}).status_code == 200
+assert client.post(f"/api/admin/payments/{mv_order_id2}/verify", headers=headers).status_code == 200
+
+stl_data2 = client.get("/api/admin/settlements", headers=headers).get_json()
+v_a_sum = next(vs for vs in stl_data2["vendor_summary"] if vs["vendor_id"] == vendor_a_id)
+expected_accumulated = round(float(v_a_stl["amount"]) * 2, 2)
+assert v_a_sum["pending_count"] >= 2
+assert abs(v_a_sum["pending_amount"] - expected_accumulated) < 0.01, f"Expected accumulated {expected_accumulated}, got {v_a_sum['pending_amount']}"
+assert f"am={v_a_sum['pending_amount']:.2f}" in v_a_sum["payout_upi_link"]
+assert "api.qrserver.com" in v_a_sum["payout_qr_url"]
+
+res_mark_all_paid = client.post(f"/api/admin/settlements/vendor/{vendor_a_id}/mark-paid", headers=headers, json={
     "payout_reference": "NEFT9988776655"
 })
-assert res_mark_paid.status_code == 200
-assert res_mark_paid.get_json()["settlement"]["status"] == "Paid"
-assert res_mark_paid.get_json()["settlement"]["payout_reference"] == "NEFT9988776655"
-print("✓ Multi-Vendor UPI Payment Verification, Shop UPI & Settlements: Passed")
+assert res_mark_all_paid.status_code == 200
+assert res_mark_all_paid.get_json()["settled_count"] >= 2
+assert abs(res_mark_all_paid.get_json()["settled_amount"] - expected_accumulated) < 0.01
+print("✓ Multi-Vendor UPI Payment Verification, Shop UPI, Accumulated Payout QR & Settlements: Passed")
 
 print("==================================================")
 print("  ALL 22 TESTS PASSED PERFECTLY!")

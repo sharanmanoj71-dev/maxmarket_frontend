@@ -1714,9 +1714,9 @@ async function loadAdminSettlements() {
             <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;text-align:left;">
               <th style="padding:10px;">Vendor</th>
               <th style="padding:10px;">Shop UPI ID</th>
-              <th style="padding:10px;">Pending Amount</th>
-              <th style="padding:10px;">Paid Amount</th>
-              <th style="padding:10px;">Status</th>
+              <th style="padding:10px;">Accumulated Pending</th>
+              <th style="padding:10px;">Paid Total</th>
+              <th style="padding:10px;">Payout QR &amp; Action</th>
             </tr>
           </thead>
           <tbody>
@@ -1724,12 +1724,16 @@ async function loadAdminSettlements() {
               <tr style="border-bottom:1px solid #f1f5f9;">
                 <td style="padding:10px;"><b>${escapeHtml(v.vendor_name)}</b></td>
                 <td style="padding:10px;"><code>${escapeHtml(v.upi_id || '—')}</code></td>
-                <td style="padding:10px;color:#b45309;font-weight:700;">${money(v.pending_amount)} (${v.pending_count})</td>
+                <td style="padding:10px;color:#b45309;font-weight:700;">${money(v.pending_amount)} (${v.pending_count} order${v.pending_count === 1 ? '' : 's'})</td>
                 <td style="padding:10px;color:#166534;font-weight:700;">${money(v.paid_amount)} (${v.paid_count})</td>
                 <td style="padding:10px;">
-                  <span style="padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:${v.pending_amount > 0 ? '#fef3c7' : '#dcfce7'};color:${v.pending_amount > 0 ? '#b45309' : '#166534'};">
-                    ${v.pending_amount > 0 ? 'Pending' : 'Settled'}
-                  </span>
+                  ${v.pending_amount > 0 ? `
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                      <button type="button" onclick="openVendorPayoutQrModal('${escapeAttr(v.vendor_id)}', '${escapeAttr(v.vendor_name)}', '${escapeAttr(v.upi_id || '')}', ${Number(v.pending_amount || 0)}, ${Number(v.pending_count || 0)}, '${escapeAttr(v.payout_qr_url || '')}', '${escapeAttr(v.payout_upi_link || '')}')" style="background:#0b3d91;margin:0;padding:6px 10px;font-size:11px;">📱 Total QR (${money(v.pending_amount)})</button>
+                    </div>
+                  ` : `
+                    <span style="padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:#dcfce7;color:#166534;">Settled</span>
+                  `}
                 </td>
               </tr>
             `).join('')}
@@ -1771,6 +1775,43 @@ async function loadAdminSettlements() {
     histBody.innerHTML = '';
   }
 }
+
+window.openVendorPayoutQrModal = (vendorId, vendorName, upiId, totalAmt, count, qrUrl, upiLink) => {
+  openModal(`
+    <h2>Pay Vendor Total Settlement</h2>
+    <p class="muted" style="margin-top:0;">Accumulated payout across <b>${count}</b> verified order(s) for <b>${escapeHtml(vendorName)}</b>.</p>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;text-align:center;margin:12px 0;">
+      <div style="font-size:24px;font-weight:800;color:#166534;">${money(totalAmt)}</div>
+      <div style="font-size:13px;color:#334155;margin:4px 0 10px 0;">Shop UPI ID: <code>${escapeHtml(upiId)}</code></div>
+      <img src="${escapeAttr(qrUrl)}" alt="Vendor Total Settlement QR" style="width:210px;height:210px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;padding:6px;display:inline-block;">
+      <div style="margin-top:10px;">
+        <a href="${escapeAttr(upiLink)}" class="button" style="display:inline-block;background:#0b3d91;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:12px;font-weight:700;">📱 Open UPI App to Pay ${money(totalAmt)}</a>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
+      <input id="vendorTotalPayoutRef" placeholder="Enter Bank / UPI Transaction Reference *" style="flex:1;min-width:200px;margin:0;">
+      <button type="button" onclick="markVendorAllPaid('${escapeAttr(vendorId)}')" style="background:#16a34a;margin:0;">✓ Mark All ${count} Order(s) Paid</button>
+    </div>
+  `);
+};
+
+window.markVendorAllPaid = async vendorId => {
+  const payout_reference = ($('vendorTotalPayoutRef')?.value || '').trim();
+  if (!payout_reference || payout_reference.length < 4) {
+    return alert('Please enter the actual bank/UPI transaction reference after transferring the total payout.');
+  }
+  try {
+    const res = await window.mmApiFetch(`/admin/settlements/vendor/${encodeURIComponent(vendorId)}/mark-paid`, {
+      method: 'POST',
+      body: { payout_reference }
+    });
+    closeModal();
+    alert(res.message || 'All pending settlements marked as Paid!');
+    await loadAdminSettlements();
+  } catch (err) {
+    alert('Failed to mark Paid: ' + err.message);
+  }
+};
 
 window.markSettlementPaid = async id => {
   const refInput = $(`payoutRef_${id}`);

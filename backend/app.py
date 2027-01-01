@@ -4701,6 +4701,10 @@ def admin_list_settlements():
         item = dict(r)
         effective_upi = item.get("current_vendor_upi_id") or item.get("vendor_upi_id") or upi_cfg["upi_id"]
         item["vendor_upi_id"] = effective_upi
+        if item.get("status") != "Paid" and float(item.get("amount") or 0) > 0:
+            row_upi = _build_upi_payment_info(effective_upi, item["vendor_name"], item["amount"], item["main_order_id"])
+            item["payout_upi_link"] = row_upi["upi_link"]
+            item["payout_qr_url"] = row_upi["qr_url"]
         settlements.append(item)
 
         vid = item["vendor_id"]
@@ -4714,6 +4718,8 @@ def admin_list_settlements():
                 "pending_count": 0,
                 "paid_count": 0,
                 "total_amount": 0.0,
+                "payout_upi_link": None,
+                "payout_qr_url": None,
             }
         amt = float(item.get("amount") or 0)
         summary_map[vid]["total_amount"] = round(summary_map[vid]["total_amount"] + amt, 2)
@@ -4723,6 +4729,18 @@ def admin_list_settlements():
         else:
             summary_map[vid]["pending_amount"] = round(summary_map[vid]["pending_amount"] + amt, 2)
             summary_map[vid]["pending_count"] += 1
+
+    # Generate UPI deep link & QR code for each vendor's total accumulated pending payout
+    for vid, vs in summary_map.items():
+        if vs["pending_amount"] > 0:
+            total_upi = _build_upi_payment_info(
+                vs["upi_id"],
+                vs["vendor_name"],
+                vs["pending_amount"],
+                f"SETTLE-{vid}",
+            )
+            vs["payout_upi_link"] = total_upi["upi_link"]
+            vs["payout_qr_url"] = total_upi["qr_url"]
 
     return jsonify({
         "vendor_summary": list(summary_map.values()),
@@ -4810,6 +4828,63 @@ def admin_mark_settlement_paid(id):
     return jsonify({
         "message": f"Settlement {id} marked as Paid (Ref: {payout_reference}).",
         "settlement": dict(updated) if updated else None,
+    })
+
+
+@app.route("/api/admin/settlements/vendor/<vendor_id>/mark-paid", methods=["POST"])
+def admin_mark_vendor_all_settlements_paid(vendor_id):
+    """Admin settles a vendor's entire accumulated Pending balance after scanning/paying the total QR."""
+    user = get_current_user_from_request()
+    if not user or user["role"] != "admin":
+        return jsonify({"error": "Unauthorized. Admin role required."}), 403
+
+    data = request.get_json(silent=True) or {}
+    payout_reference = (data.get("payout_reference") or data.get("transaction_reference") or "").strip()
+    payout_method = (data.get("payout_method") or "UPI QR / Bank Transfer").strip()
+    notes = (data.get("notes") or "").strip()
+
+    if not payout_reference or len(payout_reference) < 4:
+        return jsonify({"error": "Please enter the actual bank/UPI transaction reference before marking as Paid."}), 400
+
+    db = get_db()
+    pending_rows = db.execute(
+        "SELECT * FROM vendor_settlements WHERE vendor_id = ? AND status != 'Paid'",
+        (vendor_id,),
+    ).fetchall()
+    if not pending_rows:
+        return jsonify({"error": "No pending settlements found for this vendor."}), 400
+
+    total_paid = round(sum(float(r["amount"] or 0) for r in pending_rows), 2)
+    db.execute("""
+        UPDATE vendor_settlements
+        SET status = 'Paid',
+            settlement_status = 'Paid',
+            payout_reference = ?,
+            payout_method = ?,
+            notes = ?,
+            paid_by = ?,
+            paid_at = datetime('now'),
+            updated_at = datetime('now')
+        WHERE vendor_id = ? AND status != 'Paid'
+    """, (payout_reference, payout_method, notes or None, user["email"], vendor_id))
+
+    _create_notification(
+        db,
+        "vendor",
+        f"Total Settlement Paid: ₹{total_paid:.2f}",
+        f"Admin settled ₹{total_paid:.2f} across {len(pending_rows)} order(s) (Ref: {payout_reference}).",
+        category="settlement",
+        recipient_id=vendor_id,
+        link="/admin.html#settlements",
+    )
+    db.commit()
+
+    return jsonify({
+        "message": f"Settled ₹{total_paid:.2f} across {len(pending_rows)} pending order(s) for vendor {vendor_id} (Ref: {payout_reference}).",
+        "vendor_id": vendor_id,
+        "settled_count": len(pending_rows),
+        "settled_amount": total_paid,
+        "payout_reference": payout_reference,
     })
 
 
